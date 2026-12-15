@@ -154,10 +154,32 @@ export function startEditor(storage) {
         updateTime();
     }
 
+    const playbackWarning = document.createElement('p');
+    playbackWarning.id = 'rrid-playback-warning';
+    playbackWarning.setAttribute('role', 'alert');
+    playbackWarning.hidden = true;
+    video.after(playbackWarning);
+
+    function checkEarlyEnd() {
+        // Chrome can report ended at a missing sample and restart from zero on play().
+        const early = video.ended && video.currentTime + 0.25 < video.duration;
+        playbackWarning.hidden = !early;
+        if (early) {
+            playbackWarning.textContent = 'Playback ended before the advertised duration. The MP4 may be incomplete. ' +
+                'Seek earlier or export your recordings before changing videos.';
+        }
+        return early;
+    }
+    video.addEventListener('ended', checkEarlyEnd);
+    video.addEventListener('seeked', checkEarlyEnd);
+
     function togglePlayback() {
         burst = null;
         if (video.paused) {
             closePreview();
+            if (checkEarlyEnd()) {
+                return;
+            }
             video.play().catch(error => {
                 if (error.name !== 'AbortError') {
                     status.textContent = 'Press Play to continue watching.';
@@ -272,6 +294,7 @@ export function startEditor(storage) {
         }
     }
     video.onemptied = () => {
+        playbackWarning.hidden = true;
         ready = false;
         updateControls();
     };

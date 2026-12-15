@@ -6,10 +6,10 @@ const os = require('node:os');
 const path = require('node:path');
 const {chromium} = require('playwright');
 
-function makeVideo(directory, name, color) {
+function makeVideo(directory, name, color, gop = 250) {
     const filename = path.join(directory, name);
     execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=' + color + ':size=320x180:rate=5:duration=30',
-        '-codec:v', 'libx264', '-movflags', '+faststart', filename]);
+        '-codec:v', 'libx264', '-g', String(gop), '-movflags', '+faststart', filename]);
     return filename;
 }
 
@@ -98,7 +98,29 @@ async function checkTakes(page) {
 async function exercise(browser, origin, directory, failures) {
     const video = makeVideo(directory, 'Scene 1.mp4', 'blue');
     const other = makeVideo(directory, 'Scene 2.mp4', 'red');
+    // A fast-start MP4 can advertise the full duration even when the download stopped midway.
+    const partial = path.join(directory, 'Partial.mp4');
+    const bytes = fs.readFileSync(makeVideo(directory, 'Indexed.mp4', 'blue', 5));
+    const media = bytes.indexOf('mdat') + 4;
+    fs.writeFileSync(partial, bytes.subarray(0, Math.floor((media + bytes.length) / 2)));
+    const incompletePage = await openOffline(browser, origin, partial, failures);
+    await incompletePage.locator('#rrid-ifvideo_position').fill('27');
+    await incompletePage.waitForFunction(() => document.querySelector('video').ended);
+    await incompletePage.locator('#rrid-play').tap();
+    assert.equal(await incompletePage.locator('video').evaluate(v => v.currentTime), 27);
+    assert.match(await incompletePage.locator('#rrid-playback-warning').innerText(), /incomplete/);
+    await incompletePage.locator('#rrid-ifvideo_position').fill('2');
+    await incompletePage.locator('#rrid-play').tap();
+    await incompletePage.waitForFunction(() => document.querySelector('video').currentTime > 2.2);
+    assert.equal(await incompletePage.locator('#rrid-playback-warning').isHidden(), true);
+    await incompletePage.close();
+
     const first = await openOffline(browser, origin, video, failures);
+    await first.locator('#rrid-ifvideo_position').fill('30');
+    await first.waitForFunction(() => document.querySelector('video').ended);
+    await first.locator('#rrid-play').tap();
+    await first.waitForFunction(() => document.querySelector('video').currentTime < 2);
+    await first.locator('#rrid-play').tap();
     await record(first, 'record', 3, 1);
     await record(first, 'comment', 12, 2);
     await checkTakes(first);
