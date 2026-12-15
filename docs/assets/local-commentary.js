@@ -1,6 +1,6 @@
 import {clock, startEditor} from './commentary-editor.js';
-import {makeTake, readTake} from './commentary-media.js';
-import {createZip, readZip} from './commentary-zip.js';
+import {makeTake, readTake, checkRecording, signalCheck} from './commentary-media.js';
+import {createZip, readZip, recordingParts} from './commentary-zip.js';
 
 const byId = name => document.getElementById('rrid-' + name);
 const picker = byId('iflocal_video');
@@ -14,7 +14,7 @@ const takes = new Map();
 let source;
 let videoId;
 let busy = false;
-let preparedZip;
+const preparedZips = [];
 let editedCollection = false;
 
 const theme = byId('theme');
@@ -38,7 +38,7 @@ theme.onchange = () => {
     }
 };
 
-function confirmAction(question, consequence, label, action) {
+function confirmAction(question, consequence, label, action, focusAccept = false) {
     const dialog = byId('confirm');
     byId('question').textContent = question;
     byId('consequence').textContent = consequence;
@@ -49,14 +49,16 @@ function confirmAction(question, consequence, label, action) {
         action();
     };
     dialog.onclose = () => { byId('accept').onclick = null; };
+    byId('cancel').autofocus = !focusAccept;
+    byId('accept').autofocus = focusAccept;
     dialog.showModal();
 }
 
 function clearBundleMessage() {
-    if (preparedZip) {
-        URL.revokeObjectURL(preparedZip);
-        preparedZip = null;
+    for (const url of preparedZips) {
+        URL.revokeObjectURL(url);
     }
+    preparedZips.length = 0;
     message.replaceChildren();
 }
 
@@ -73,7 +75,7 @@ function updateActions(recording, ready) {
     }
 }
 
-function addTake({metadata, wav}, imported) {
+function addTake({metadata, wav, warning}, imported) {
     const row = byId('take-template').content.firstElementChild.cloneNode(true);
     const at = row.querySelector('.rr-at');
     const seconds = metadata.anchors[0].videoSeconds;
@@ -95,6 +97,12 @@ function addTake({metadata, wav}, imported) {
     }
     const state = row.querySelector('.rr-take-state');
     state.textContent = imported ? 'Imported' : 'In this tab';
+    if (warning) {
+        const notice = document.createElement('span');
+        notice.className = 'rr-audio-warning';
+        notice.textContent = warning + ' · Check audio before sharing';
+        row.append(notice);
+    }
     const url = URL.createObjectURL(wav);
     row.querySelector('.rr-listen').dataset.wav = url;
     const take = {metadata, wav, url, state, exported: imported};
@@ -115,8 +123,8 @@ function addTake({metadata, wav}, imported) {
             URL.revokeObjectURL(url);
             byId('count').textContent = takes.size;
             message.textContent = editedCollection ? 'Recording removed. Export a new ZIP to keep this version.' : 'Recording removed.';
-            (focus?.querySelector('.rr-at') || change).focus({preventScroll: true});
-        });
+            (focus?.querySelector('.rr-delete') || change).focus();
+        }, true);
     takes.set(id, take);
     // ISO UTC timestamps sort chronologically, including after a second review is imported.
     const next = Array.from(history.children).find(item =>
@@ -126,9 +134,14 @@ function addTake({metadata, wav}, imported) {
 }
 
 // Keep short browser-managed Blobs instead of a growing JS sample buffer. The app does not persist media.
+function videoDetails() {
+    return {name: source.name, size: source.size, duration: video.duration};
+}
+
 function startRecording(sampleRate) {
     clearBundleMessage();
     const createdAt = new Date().toISOString();
+    const signal = signalCheck(sampleRate);
     const chunks = [];
     let frames = 0;
     return {
@@ -139,16 +152,18 @@ function startRecording(sampleRate) {
             if (offset !== frames) {
                 throw new Error('Audio frame offset mismatch.');
             }
+            signal.check(bytes);
             chunks.push(new Blob([bytes]));
             frames += bytes.byteLength / 3;
             return {frames};
         },
         finish(anchors, kind) {
             const take = makeTake({pcm: new Blob(chunks), sampleRate, anchors, kind, createdAt,
-                video: source, videoId, recordingId: crypto.randomUUID()});
+                video: videoDetails(), videoId, recordingId: crypto.randomUUID()});
+            take.warning = signal.warning();
             addTake(take, false);
             message.textContent = 'Take added. Export a ZIP to keep it.';
-            return {frames};
+            return {frames, warning: take.warning};
         }
     };
 }
@@ -259,22 +274,23 @@ async function runBundleAction(progress, action) {
 function exportTakes(selection) {
     const all = selection.length === takes.size;
     return runBundleAction('Preparing ZIP on this device…', async () => {
-        const entries = [];
-        for (const {metadata, wav} of selection) {
-            entries.push({name: metadata.wavName, blob: wav},
-                {name: metadata.jsonName, blob: new Blob([JSON.stringify(metadata)], {type: 'application/json'})});
+        const parts = recordingParts(selection);
+        const links = [];
+        const base = selection[0].metadata.videoPath.slice(0, -4) + ' - commentary';
+        for (const [index, entries] of parts.entries()) {
+            const part = 'Part ' + (index + 1) + ' of ' + parts.length;
+            const zip = await createZip(entries);
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(zip);
+            preparedZips.push(link.href);
+            link.download = selection.length === 1 ? selection[0].metadata.wavName.replace(/\.wav$/, '.zip')
+                : base + (parts.length > 1 ? ' - ' + part : '') + '.zip';
+            link.textContent = parts.length > 1 ? part + ' (' + entries.length / 2 + (entries.length === 2 ? ' recording)' : ' recordings)') : 'Download again';
+            links.push(link);
         }
-        const zip = await createZip(entries);
-        const link = document.createElement('a');
-        preparedZip = URL.createObjectURL(zip);
-        link.href = preparedZip;
-        link.download = selection.length === 1 ? selection[0].metadata.wavName.replace(/\.wav$/, '.zip')
-            : selection[0].metadata.videoPath.slice(0, -4) + ' - commentary.zip';
-        // Keep a direct download available if the browser needs a fresh tap after a long export.
-        link.textContent = 'Download again';
         // A download can be cancelled. Only clear the leave warning after explicit confirmation.
         const saved = document.createElement('button');
-        saved.textContent = 'I saved the ZIP';
+        saved.textContent = parts.length > 1 ? 'I saved all ' + parts.length + ' ZIPs' : 'I saved the ZIP';
         saved.onclick = () => {
             for (const take of selection) {
                 take.exported = true;
@@ -286,14 +302,83 @@ function exportTakes(selection) {
             clearBundleMessage();
             message.textContent = hasUnsaved() ? 'Some changes still need exporting.' : 'All recordings backed up.';
         };
-        message.replaceChildren('Check your downloads. ', link, ' ', saved);
-        link.click();
+        if (parts.length === 1) {
+            message.replaceChildren('Check your downloads. ', links[0], ' ', saved);
+            links[0].click();
+        } else {
+            // Separate clicks avoid browser restrictions on multiple automatic downloads.
+            message.replaceChildren('Download every part and import them one at a time. ');
+            saved.disabled = true;
+            const remaining = new Set(links);
+            for (const link of links) {
+                link.onclick = () => {
+                    remaining.delete(link);
+                    saved.disabled = remaining.size > 0;
+                };
+                message.append(link, ' ');
+            }
+            message.append(saved);
+        }
     });
 }
 
 exportAll.onclick = () => exportTakes(Array.from(takes.values()));
 
-async function readBundle(file) {
+function durationText(seconds) {
+    if (seconds === undefined) {
+        return 'Not recorded';
+    }
+    const milliseconds = Math.round(seconds * 1000);
+    return clock(milliseconds / 1000) + '.' + String(milliseconds % 1000).padStart(3, '0');
+}
+
+function compareVideos(originals, selected, latest) {
+    const dialog = byId('compare');
+    const comparisons = byId('comparison');
+    comparisons.replaceChildren();
+    for (const original of originals) {
+        const table = document.createElement('table');
+        const header = table.createTHead().insertRow();
+        for (const label of ['', 'In the ZIP', 'Open MP4']) {
+            const heading = document.createElement('th');
+            heading.textContent = label;
+            header.append(heading);
+        }
+        const body = table.createTBody();
+        for (const [field, label, format] of [
+            ['filename', 'Name', clip => clip.name],
+            ['size', 'Bytes', clip => clip.size?.toLocaleString() ?? 'Not recorded'],
+            ['duration', 'Duration', clip => durationText(clip.duration)]
+        ]) {
+            const row = body.insertRow();
+            const heading = document.createElement('th');
+            heading.scope = 'row';
+            heading.textContent = label;
+            row.append(heading);
+            for (const clip of [original, selected]) {
+                const value = document.createElement(original.differences.includes(field) ? 'strong' : 'span');
+                value.textContent = format(clip);
+                row.insertCell().append(value);
+            }
+        }
+        comparisons.append(table);
+    }
+    const outside = latest > selected.duration + 0.01;
+    byId('compare-title').textContent = outside ? 'Recording outside this video' : 'Video details differ';
+    byId('compare-help').textContent = outside
+        ? 'The last timestamp is ' + durationText(latest) + '. Choose a longer copy of the same cut.'
+        : 'All timestamps fit. Load only if the scenes still line up. Times stay unchanged and future exports use the open MP4’s details.';
+    byId('load-anyway').hidden = outside;
+    byId('load-anyway').onclick = () => dialog.close('load');
+    byId('skip').onclick = () => dialog.close();
+    dialog.returnValue = '';
+    dialog.showModal();
+    return new Promise(resolve => {
+        dialog.onclose = () => resolve(!outside && dialog.returnValue === 'load');
+    });
+}
+
+async function readBundle(file, selected) {
     const entries = await readZip(file);
     const files = new Map(entries.map(({name, blob}) => [name, blob]));
     const incoming = new Map();
@@ -314,10 +399,7 @@ async function readBundle(file) {
         if ((metadata?.wavName && metadata.wavName !== wavName) || (metadata?.jsonName && metadata.jsonName !== name)) {
             throw new Error('The ZIP filenames differ from the timeline.');
         }
-        const take = await readTake(files.get(wavName), metadata, source);
-        if (take.metadata.anchors.some(anchor => anchor.videoSeconds > video.duration + 0.01)) {
-            throw new Error('A timestamp falls outside this video. Choose the original MP4.');
-        }
+        const take = await readTake(files.get(wavName), metadata, selected, {reviewMismatch: true});
         const id = take.metadata.recordingId.toLowerCase();
         if (incoming.has(id)) {
             throw new Error('The ZIP repeats a recording ID.');
@@ -338,19 +420,50 @@ bundle.onchange = () => {
     bundle.value = '';
     runBundleAction('Checking commentary on this device…', async () => {
         // Validate the entire archive before changing the timeline.
-        const incoming = await readBundle(file);
-        let count = 0;
-        for (const [id, take] of incoming) {
-            if (takes.has(id)) {
-                continue;
+        const selected = videoDetails();
+        const incoming = await readBundle(file, selected);
+        for (const id of takes.keys()) {
+            incoming.delete(id);
+        }
+        if (!incoming.size) {
+            message.textContent = 'All recordings in this ZIP are already here.';
+            return;
+        }
+        const originals = new Map();
+        let latest = 0;
+        for (const {metadata, mismatch} of incoming.values()) {
+            for (const anchor of metadata.anchors) {
+                latest = Math.max(latest, anchor.videoSeconds);
             }
-            if (!takes.size) {
+            if (mismatch) {
+                originals.set(JSON.stringify(mismatch), mismatch);
+            }
+        }
+        if (originals.size) {
+            if (!await compareVideos(originals.values(), selected, latest)) {
+                message.textContent = 'No recordings imported.';
+                return;
+            }
+        } else if (latest > selected.duration + 0.01) {
+            throw new Error('A timestamp at ' + durationText(latest) + ' falls outside this video. Choose the original MP4.');
+        }
+        for (const take of incoming.values()) {
+            take.warning = await checkRecording(take);
+        }
+        for (const take of incoming.values()) {
+            if (!takes.size && !originals.size) {
                 videoId = take.metadata.videoId;
             }
+            if (take.mismatch) {
+                take.metadata.videoId = videoId;
+                take.metadata.videoOid = null;
+            }
             addTake(take, true);
-            count++;
         }
-        message.textContent = count ? 'Imported ' + count + (count === 1 ? ' recording.' : ' recordings.')
-            : 'All recordings in this ZIP are already here.';
+        message.textContent = 'Imported ' + incoming.size + (incoming.size === 1 ? ' recording.' : ' recordings.');
+        if (originals.size) {
+            editedCollection = true;
+            message.textContent += ' Export a new ZIP to save the updated video details.';
+        }
     });
 };

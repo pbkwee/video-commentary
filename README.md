@@ -24,9 +24,15 @@ Double-clicking `index.html` opens a `file://` URL. Browsers commonly block [Jav
 2. Drag the timeline or use **←** and **→**. One press skips two seconds. Rapid repeats jump 10, 30 and 60 seconds from where you started, then cover larger portions of the video. On touchscreens, tap the **−2s** and **+2s** buttons.
 3. Press **C** to pause the video and pin a comment. Press **C** again to finish. For narration, press **R** to start and finish. You can play, pause or seek while narrating. **M** pauses just the microphone.
 4. Select a marker or timestamp to revisit a moment. **Listen** plays the recording. The bin button asks before removing a take from this review. Existing ZIPs stay unchanged.
-5. Choose **Export all ZIP**. Check that the download finished, then click **I saved the ZIP**. Each row also has a **ZIP** button for just that take.
+5. Choose **Export all ZIP**. If the editor shows numbered parts, download each one and import them separately when reopening the review. Confirm only after checking that every download finished. Each row also has a **ZIP** button for just that take.
 
 **Export before leaving.** Saving a take keeps it in this tab. Closing or reloading can lose your work. The app requests a browser warning for unexported changes, but [some browsers skip it](https://developer.mozilla.org/en-US/docs/Web/API/Window/beforeunload_event), particularly on mobile. Export regularly during long sessions.
+
+**Check your mic.** After four seconds of very low input, the recorder warns you to check mute, input mode and microphone selection. Listen to takes marked **Silent** or **Little or no signal**. Background noise can mask a microphone problem.
+
+**Replacing an incomplete MP4?** Open the complete copy and import your original ZIP. Compare the filename, bytes and reported duration. Older ZIPs may lack the video duration. Choose **Load anyway** only if the scenes still line up. Check a few markers and export a fresh ZIP for this copy. The editor preserves the original timestamps and blocks imports with timestamps beyond the video.
+
+**Deleting several takes?** Select the bin and press Enter to confirm or Escape to cancel. After deletion, focus moves to the next bin when available.
 
 ## Hand off the cut
 

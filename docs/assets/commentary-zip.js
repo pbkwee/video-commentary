@@ -1,4 +1,4 @@
-// Local commentary bundles use the classic ZIP records from PKWARE APPNOTE §4.3.
+// PKWARE APPNOTE §4.3. Use ZIP64 end records when a count exceeds the classic field.
 const LOCAL_SIGNATURE = 0x04034b50;
 const CENTRAL_SIGNATURE = 0x02014b50;
 const END_SIGNATURE = 0x06054b50;
@@ -11,10 +11,12 @@ const DATA_DESCRIPTOR = 1 << 3;
 const DEFLATE_OPTIONS = 6;
 const STORED = 0;
 const DEFLATE = 8;
-const MAX_ENTRIES = 200;
+const ZIP64_END = 0x06064b50;
+const ZIP64_LOCATOR = 0x07064b50;
+const ZIP64_BYTES = 56 + 20;
+const COUNT_SENTINEL = 0xffff;
 const MAX_BYTES = 2 * 1024 ** 3;
 const MAX_JSON_BYTES = 8 * 1024 ** 2;
-const MAX_DIRECTORY_BYTES = 2 * 1024 ** 2;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
@@ -27,12 +29,6 @@ const crcTable = Uint32Array.from({length: 256}, (_, byte) => {
 
 function corruptZip() {
     return new Error('This ZIP is incomplete or corrupt.');
-}
-
-function checkCount(count) {
-    if (count < 1 || count > MAX_ENTRIES) {
-        throw new Error('A commentary ZIP must contain between 1 and 200 files.');
-    }
 }
 
 function checkName(name, nameBytes, seen) {
@@ -114,8 +110,35 @@ function putCentralHeader(entry, crc, localOffset) {
     return header;
 }
 
+// Keep each WAV beside its timeline so every part can be imported independently.
+export function recordingParts(selection, partBytes = MAX_BYTES) {
+    const parts = [];
+    let entries = [];
+    let bytes = END_BYTES;
+    for (const {metadata, wav} of selection) {
+        const json = new Blob([JSON.stringify(metadata)], {type: 'application/json'});
+        // Stored entries repeat the UTF-8 filename in the local and central headers.
+        const size = wav.size + json.size + 2 * (LOCAL_BYTES + CENTRAL_BYTES
+            + encoder.encode(metadata.wavName).length + encoder.encode(metadata.jsonName).length);
+        const extra = entries.length + 2 >= COUNT_SENTINEL ? ZIP64_BYTES : 0;
+        if (entries.length && bytes + size + extra > partBytes) {
+            parts.push(entries);
+            entries = [];
+            bytes = END_BYTES;
+        }
+        entries.push({name: metadata.wavName, blob: wav}, {name: metadata.jsonName, blob: json});
+        bytes += size;
+    }
+    if (entries.length) {
+        parts.push(entries);
+    }
+    return parts;
+}
+
 export async function createZip(entries) {
-    checkCount(entries.length);
+    if (!entries.length) {
+        throw new Error('A commentary ZIP cannot be empty.');
+    }
     const seen = new Set();
     let totalSize = 0;
     const inputs = entries.map(({name, blob}) => {
@@ -146,10 +169,27 @@ export async function createZip(entries) {
         offset += local.length + entry.blob.size;
         directoryBytes += central.length;
     }
+    // Only the entry count needs ZIP64. Sizes and offsets fit in the classic fields.
+    const count = Math.min(inputs.length, COUNT_SENTINEL);
+    if (count === COUNT_SENTINEL) {
+        const footer = new DataView(new ArrayBuffer(ZIP64_BYTES));
+        footer.setUint32(0, ZIP64_END, true);
+        footer.setBigUint64(4, 44n, true);
+        footer.setUint16(12, 45, true);
+        footer.setUint16(14, 45, true);
+        footer.setBigUint64(24, BigInt(inputs.length), true);
+        footer.setBigUint64(32, BigInt(inputs.length), true);
+        footer.setBigUint64(40, BigInt(directoryBytes), true);
+        footer.setBigUint64(48, BigInt(offset), true);
+        footer.setUint32(56, ZIP64_LOCATOR, true);
+        footer.setBigUint64(64, BigInt(offset + directoryBytes), true);
+        footer.setUint32(72, 1, true);
+        directory.push(footer.buffer);
+    }
     const end = new DataView(new ArrayBuffer(END_BYTES));
     end.setUint32(0, END_SIGNATURE, true);
-    end.setUint16(8, inputs.length, true);
-    end.setUint16(10, inputs.length, true);
+    end.setUint16(8, count, true);
+    end.setUint16(10, count, true);
     end.setUint32(12, directoryBytes, true);
     end.setUint32(16, offset, true);
     return new Blob([...parts, ...directory, end.buffer], {type: 'application/zip'});
@@ -170,26 +210,52 @@ async function readDirectory(file) {
                 || offset + END_BYTES + tail.getUint16(offset + 20, true) !== tail.byteLength) {
             continue;
         }
-        const count = tail.getUint16(offset + 10, true);
+        let count = tail.getUint16(offset + 10, true);
         const size = tail.getUint32(offset + 12, true);
         const start = tail.getUint32(offset + 16, true);
+        const end = tailOffset + offset;
         if (tail.getUint16(offset + 4, true) !== 0 || tail.getUint16(offset + 6, true) !== 0
-                || tail.getUint16(offset + 8, true) !== count || start + size !== tailOffset + offset
-                || size > MAX_DIRECTORY_BYTES || size < count * CENTRAL_BYTES) {
+                || tail.getUint16(offset + 8, true) !== count) {
             throw new Error('This ZIP uses an unsupported directory format.');
         }
-        checkCount(count);
-        return {view: await readView(file, start, size), count, start};
+        if (count === COUNT_SENTINEL && start + size + ZIP64_BYTES === end) {
+            const footer = await readView(file, start + size, ZIP64_BYTES);
+            const total = footer.getBigUint64(32, true);
+            if (footer.getUint32(0, true) !== ZIP64_END || footer.getBigUint64(4, true) !== 44n
+                    || footer.getBigUint64(16, true) !== 0n || footer.getBigUint64(24, true) !== total
+                    || total < BigInt(COUNT_SENTINEL) || footer.getBigUint64(40, true) !== BigInt(size)
+                    || footer.getBigUint64(48, true) !== BigInt(start) || footer.getUint32(56, true) !== ZIP64_LOCATOR
+                    || footer.getUint32(60, true) !== 0 || footer.getBigUint64(64, true) !== BigInt(start + size)
+                    || footer.getUint32(72, true) !== 1) {
+                throw corruptZip();
+            }
+            count = Number(total);
+        } else if (start + size !== end) {
+            throw corruptZip();
+        }
+        if (!count || size < count * CENTRAL_BYTES || start < count * LOCAL_BYTES) {
+            throw corruptZip();
+        }
+        return {file, count, start, size};
     }
     throw corruptZip();
 }
 
-function readEntries({view, count, start}) {
+async function readEntries({file, count, start, size: directorySize}) {
+    let view;
+    let consumed = 0;
     const names = new Set();
     const entries = [];
     let offset = 0;
     let totalSize = 0;
     for (let index = 0; index < count; index++) {
+        // Read bounded windows with room for a full name, extra field and comment.
+        if (!view || (consumed + view.byteLength < directorySize
+                && offset + CENTRAL_BYTES + 3 * 0xffff > view.byteLength)) {
+            consumed += offset;
+            offset = 0;
+            view = await readView(file, start + consumed, Math.min(1024 ** 2, directorySize - consumed));
+        }
         if (offset + CENTRAL_BYTES > view.byteLength || view.getUint32(offset, true) !== CENTRAL_SIGNATURE) {
             throw corruptZip();
         }
@@ -233,7 +299,7 @@ function readEntries({view, count, start}) {
         entries.push({name, nameBytes, method, flags, local, compressed, size, crc});
         offset = next;
     }
-    if (offset !== view.byteLength) {
+    if (consumed + offset !== directorySize) {
         throw corruptZip();
     }
     return entries;
@@ -327,7 +393,7 @@ async function inflateEntry(blob, entry, type) {
 
 export async function readZip(file) {
     const directory = await readDirectory(file);
-    const entries = readEntries(directory);
+    const entries = await readEntries(directory);
     const localOrder = [...entries].sort((left, right) => left.local - right.local);
     if (localOrder[0].local !== 0) {
         throw corruptZip();

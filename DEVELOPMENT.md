@@ -9,9 +9,11 @@ Each take pairs a mono 24-bit PCM WAV with a JSON file of the same stem. The sam
 - `kind` distinguishes a pinned `COMMENT` from `NARRATION`. `recordingId` identifies the take across imports.
 - `createdAt` records the device clock at the start of capture, in UTC, for example `2026-03-11T04:15:12.034Z`. Older takes with no date display “Date unknown”. Check device clocks before comparing reviews across machines.
 - Each entry in `anchors` pairs a WAV frame offset (`audioFrame`, also expressed as `audioSeconds`) with `videoSeconds`, `playing` and `playbackRate`. Between anchors, add elapsed audio seconds multiplied by the playback rate if playing. When paused, keep video time fixed. A seek can move backwards. Preserve anchor order even if two events share a frame.
-- `videoName` and, when present, `videoBytes` are checked against the selected MP4. Different cuts can share a name and size. Keep the original cut. The player does not fingerprint it.
+- Import compares `videoName`, optional `videoBytes` and optional `videoDurationSeconds` with the selected MP4. The browser reports the video duration, which may include missing footage in a truncated file. The existing `durationSeconds` field measures the WAV. Duration comparisons and video timestamps allow 10 ms for rounding.
+- A mismatch prompts for confirmation after archive validation. Every new anchor must fit. The editor cannot verify scene alignment. Re-export uses the selected file details and preserves recording IDs and timestamps.
+- Four seconds without a peak reaching −50 dBFS triggers a live warning. Saved and imported WAVs are flagged if all samples are zero or fewer than 20 ms of samples in total reach that threshold. The check runs locally and leaves the audio unchanged.
 
-The archive accepts up to 100 WAV/JSON pairs, 2 GiB uncompressed in total and 8 MiB per timeline. Export individual takes if a combined review is too large. Available memory and temporary disk space can limit long sessions earlier.
+There is no recording count limit. Export all starts a new numbered ZIP when adding a complete WAV/JSON pair would exceed 2 GiB, including ZIP headers. Import each part separately. ZIP64 end records store large file counts. The uncompressed data limit remains 2 GiB per ZIP and 8 MiB per timeline. Available memory and temporary disk space can limit long sessions earlier.
 
 ## Browser support
 

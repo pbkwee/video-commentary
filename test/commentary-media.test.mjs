@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {makeTake, readTake} from '../docs/assets/commentary-media.js';
+import {makeTake, readTake, checkRecording} from '../docs/assets/commentary-media.js';
 
 const video = new File(['fixture'], 'A "quoted" scène.MP4');
 const recordingId = '6abb5741-d543-4cd6-b320-101891a06787';
@@ -124,4 +124,36 @@ test('recording date survives a round trip and older timelines remain undated', 
     for (const invalid of ['2026-02-30T11:22:33.456Z', 'yesterday', 100, {}]) {
         await assert.rejects(readTake(wav, {...metadata, createdAt: invalid}, video), /UTC recording date/);
     }
+});
+
+test('review video differences without bypassing recording validation', async () => {
+    const selected = {name: 'Complete.mp4', size: 123456, duration: 35};
+    const original = {...metadata, videoDurationSeconds: 30};
+    const options = {reviewMismatch: true};
+    const take = await readTake(wav, original, selected, options);
+    assert.deepEqual(take.mismatch.differences, ['filename', 'size', 'duration']);
+    assert.equal(take.mismatch.duration, 30);
+    assert.equal(take.metadata.videoDurationSeconds, 35);
+    assert.equal(take.metadata.videoBytes, selected.size);
+    assert.equal(take.metadata.videoName, selected.name);
+    assert.deepEqual(take.metadata.anchors, original.anchors);
+    const legacy = await readTake(wav, metadata, {...selected, name: video.name}, options);
+    assert.deepEqual(legacy.mismatch.differences, ['size']);
+    assert.equal(legacy.mismatch.duration, undefined);
+    await assert.rejects(readTake(wav.slice(1), original, selected, options), /WAV/);
+    await assert.rejects(readTake(wav, {...original, videoDurationSeconds: -1}, selected, options), /Invalid video/);
+});
+
+test('signal warnings distinguish digital silence, noise, a single click and sustained negative PCM', async () => {
+    const bytes = Buffer.alloc(48001 * 3);
+    const check = () => checkRecording(makeTake({...inputs, pcm: new Blob([bytes])}));
+    assert.equal(await check(), 'Silent');
+    bytes.fill(0xff);
+    assert.equal(await check(), 'Little or no signal');
+    bytes.writeIntLE(-8388608, 0, 3);
+    assert.equal(await check(), 'Little or no signal');
+    for (let i = 47041; i < 48001; i++) {
+        bytes.writeIntLE(-50000, i * 3, 3);
+    }
+    assert.equal(await check(), '');
 });

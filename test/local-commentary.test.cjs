@@ -13,7 +13,7 @@ function makeVideo(directory, name, color, gop = 250) {
     return filename;
 }
 
-async function openOffline(browser, origin, filename, failures) {
+async function openOffline(browser, origin, filename, failures, smallParts = false) {
     const page = await browser.newPage({viewport: {width: 390, height: 844}, hasTouch: true});
     page.setDefaultTimeout(6000);
     page.on('pageerror', error => failures.push(error.message));
@@ -27,6 +27,11 @@ async function openOffline(browser, origin, filename, failures) {
         if (new URL(request.url()).origin !== origin || request.method() !== 'GET') {
             failures.push(request.method() + ' ' + request.url());
             return route.abort();
+        }
+        if (smallParts && request.url().endsWith('/commentary-zip.js')) {
+            // Exercise the download controls with a one-take budget in this fixture only.
+            const code = fs.readFileSync('docs/assets/commentary-zip.js', 'utf8');
+            return route.fulfill({contentType: 'text/javascript', body: code.replace('partBytes = MAX_BYTES', 'partBytes = 1')});
         }
         return route.continue();
     });
@@ -161,6 +166,7 @@ async function exercise(browser, origin, directory, failures) {
         assert.ok(started.includes(take.createdAt));
         assert.equal(new Date(take.createdAt).toISOString(), take.createdAt);
         assert.equal(take.videoName, 'Scene 1.mp4');
+        assert.equal(take.videoDurationSeconds, 30);
         assert.ok(names.includes(take.wavName));
         assert.equal(take.channels, 1);
         assert.equal(take.bitsPerSample, 24);
@@ -203,7 +209,9 @@ async function exercise(browser, origin, directory, failures) {
     assert.equal(await review.locator('.rr-take').count(), 2);
     await review.locator('.rr-listen').first().click();
     await review.locator('.rr-delete').first().click();
-    await review.locator('#rrid-accept').click();
+    assert.equal(await review.evaluate(() => document.activeElement.id), 'rrid-accept');
+    await review.keyboard.press('Enter');
+    assert.equal(await review.evaluate(() => document.activeElement.className), 'rr-delete');
     assert.equal(await review.locator('audio').count(), 0);
     assert.equal(await review.locator('.rr-marker').count(), 1);
     assert.equal(await warns(review), true);
@@ -222,6 +230,7 @@ async function exercise(browser, origin, directory, failures) {
     assert.equal(await review.locator('.rr-marker').count(), 2);
     assert.ok((await dates(review))[0] > started[0]);
     await review.locator('#rrid-change').click();
+    assert.equal(await review.evaluate(() => document.activeElement.id), 'rrid-cancel');
     await review.locator('#rrid-accept').click();
     assert.equal(await review.locator('#rrid-open').isVisible(), true);
     assert.equal(await warns(review), false);
@@ -230,11 +239,118 @@ async function exercise(browser, origin, directory, failures) {
     const wrongVideo = await openOffline(browser, origin, other, failures);
     await record(wrongVideo, 'comment', 7, 1);
     await wrongVideo.locator('#rrid-iflocal_bundle').setInputFiles(bundle);
-    await wrongVideo.locator('#rrid-bundle-status').filter({hasText: /differs|match|another/i}).waitFor();
+    const comparison = wrongVideo.locator('#rrid-comparison');
+    await comparison.waitFor();
+    assert.match(await comparison.innerText(), /Scene 1.mp4/);
+    assert.match(await comparison.innerText(), /Scene 2.mp4/);
+    assert.equal(await comparison.locator('table').count(), 1);
+    await wrongVideo.keyboard.press('Escape');
+    await wrongVideo.getByText('No recordings imported.').waitFor();
     assert.equal(await wrongVideo.locator('.rr-take').count(), 1);
     await wrongVideo.getByRole('button', {name: 'Recording at 0:07'}).tap();
     assert.equal(await wrongVideo.locator('video').evaluate(v => v.currentTime), 7);
+    await wrongVideo.locator('#rrid-iflocal_bundle').setInputFiles(bundle);
+    await wrongVideo.locator('#rrid-load-anyway').click();
+    await wrongVideo.waitForFunction(() => document.querySelectorAll('.rr-take').length === 3);
+    assert.equal(await wrongVideo.locator('.rr-audio-warning').count(), 0);
+    const updatedDownload = wrongVideo.waitForEvent('download');
+    await wrongVideo.locator('#rrid-export-all').click();
+    const updated = path.join(directory, 'updated.zip');
+    await (await updatedDownload).saveAs(updated);
+    const updatedNames = execFileSync('unzip', ['-Z1', updated], {encoding: 'utf8'}).trim().split('\n');
+    for (const name of updatedNames.filter(n => n.endsWith('.json'))) {
+        const data = JSON.parse(execFileSync('unzip', ['-p', updated, name]));
+        assert.equal(data.videoName, 'Scene 2.mp4');
+        assert.equal(data.videoBytes, fs.statSync(other).size);
+        assert.equal(data.videoDurationSeconds, 30);
+        const original = timelines.find(t => t.recordingId === data.recordingId);
+        if (original) {
+            assert.deepEqual(data.anchors, original.anchors);
+        }
+    }
     await wrongVideo.close();
+
+    const shorter = await openOffline(browser, origin, other, failures);
+    const {createZip} = await import('../docs/assets/commentary-zip.js');
+    const entries = names.map(name => {
+        const content = execFileSync('unzip', ['-p', bundle, name], {maxBuffer: 4 * 1024 * 1024});
+        if (name.endsWith('.wav')) {
+            return {name, blob: new Blob([content])};
+        }
+        const data = JSON.parse(content);
+        data.videoDurationSeconds = 45;
+        data.anchors.at(-1).videoSeconds = 40;
+        return {name, blob: new Blob([JSON.stringify(data)])};
+    });
+    const longer = await createZip(entries);
+    await shorter.locator('#rrid-iflocal_bundle').setInputFiles({
+        name: 'longer.zip', mimeType: 'application/zip', buffer: Buffer.from(await longer.arrayBuffer())
+    });
+    await shorter.getByText('Recording outside this video').waitFor();
+    assert.equal(await shorter.locator('#rrid-load-anyway').isVisible(), false);
+    await shorter.locator('#rrid-skip').click();
+    assert.equal(await shorter.locator('.rr-take').count(), 0);
+    await shorter.close();
+
+    const muted = await openOffline(browser, origin, video, failures);
+    await muted.evaluate(() => {
+        const devices = navigator.mediaDevices;
+        const getMedia = devices.getUserMedia.bind(devices);
+        devices.getUserMedia = async options => {
+            const stream = await getMedia(options);
+            stream.getAudioTracks()[0].enabled = false;
+            return stream;
+        };
+    });
+    await muted.locator('#rrid-comment').tap();
+    await muted.getByText(/Little or no mic signal/).waitFor({timeout: 9000});
+    await muted.locator('#rrid-stop').tap();
+    await muted.locator('.rr-audio-warning').filter({hasText: /Silent/}).waitFor();
+    assert.match(await muted.locator('#rrid-status').innerText(), /Check your microphone/);
+    await muted.close();
+
+    // Use tiny, valid WAVs to exercise both download paths without allocating gigabytes.
+    const many = await openOffline(browser, origin, video, failures);
+    const {makeTake} = await import('../docs/assets/commentary-media.js');
+    const {recordingParts} = await import('../docs/assets/commentary-zip.js');
+    const addBatch = async count => {
+        const takes = Array.from({length: count}, () => makeTake({
+            video: {name: 'Scene 1.mp4', size: fs.statSync(video).size, duration: 30},
+            videoId: timelines[0].videoId, recordingId: crypto.randomUUID(), kind: 'COMMENT',
+            anchors: [{audioFrame: 0, videoSeconds: 1, playing: false, playbackRate: 1}],
+            sampleRate: 48000, pcm: new Blob([new Uint8Array(3)])
+        }));
+        const zip = await createZip(recordingParts(takes)[0]);
+        await many.locator('#rrid-iflocal_bundle').setInputFiles({
+            name: 'batch.zip', mimeType: 'application/zip', buffer: Buffer.from(await zip.arrayBuffer())
+        });
+        await many.getByText('Imported ' + count + ' recordings.', {exact: true}).waitFor({timeout: 20000});
+    };
+    await addBatch(1001);
+    const completeDownload = many.waitForEvent('download', {timeout: 15000});
+    await many.locator('#rrid-export-all').click();
+    const complete = path.join(directory, 'complete.zip');
+    await (await completeDownload).saveAs(complete);
+    assert.equal(execFileSync('unzip', ['-Z1', complete], {encoding: 'utf8'}).trim().split('\n').length, 2002);
+    await many.close();
+
+    const split = await openOffline(browser, origin, video, failures, true);
+    await split.locator('#rrid-iflocal_bundle').setInputFiles(bundle);
+    await split.getByText('Imported 2 recordings.', {exact: true}).waitFor();
+    await split.locator('#rrid-export-all').click();
+    const confirmParts = split.getByText('I saved all 2 ZIPs');
+    await confirmParts.waitFor({timeout: 20000});
+    for (const part of [1, 2]) {
+        assert.equal(await confirmParts.isDisabled(), true);
+        const pending = split.waitForEvent('download');
+        await split.getByRole('link', {name: 'Part ' + part + ' of 2'}).click();
+        const filename = path.join(directory, 'part-' + part + '.zip');
+        await (await pending).saveAs(filename);
+        assert.equal(execFileSync('unzip', ['-Z1', filename], {encoding: 'utf8'}).trim().split('\n').length,
+            2);
+    }
+    assert.equal(await confirmParts.isEnabled(), true);
+    await split.close();
     assert.deepEqual(failures, []);
 }
 
@@ -271,8 +387,12 @@ async function exercise(browser, origin, directory, failures) {
             response.writeHead(404).end();
         });
         await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+        // Chrome's default fake microphone can produce only brief clicks during a short take.
+        const tone = path.join(directory, 'signal.wav');
+        execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=5', '-ar', '48000', tone]);
         browser = await chromium.launch({executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
-            args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']});
+            args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+                '--use-file-for-fake-audio-capture=' + tone]});
         await exercise(browser, 'http://127.0.0.1:' + server.address().port, directory, failures);
         console.log('Offline recording, preview, timeline, ZIP export and import, duplicate and invalid bundles passed.');
     } finally {
