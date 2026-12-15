@@ -1,0 +1,353 @@
+// Local commentary bundles use the classic ZIP records from PKWARE APPNOTE §4.3.
+const LOCAL_SIGNATURE = 0x04034b50;
+const CENTRAL_SIGNATURE = 0x02014b50;
+const END_SIGNATURE = 0x06054b50;
+const DESCRIPTOR_SIGNATURE = 0x08074b50;
+const LOCAL_BYTES = 30;
+const CENTRAL_BYTES = 46;
+const END_BYTES = 22;
+const UTF8 = 1 << 11;
+const DATA_DESCRIPTOR = 1 << 3;
+const DEFLATE_OPTIONS = 6;
+const STORED = 0;
+const DEFLATE = 8;
+const MAX_ENTRIES = 200;
+const MAX_BYTES = 2 * 1024 ** 3;
+const MAX_JSON_BYTES = 8 * 1024 ** 2;
+const MAX_DIRECTORY_BYTES = 2 * 1024 ** 2;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+const crcTable = Uint32Array.from({length: 256}, (_, byte) => {
+    for (let bit = 0; bit < 8; bit++) {
+        byte = (byte >>> 1) ^ ((byte & 1) ? 0xedb88320 : 0);
+    }
+    return byte;
+});
+
+function corruptZip() {
+    return new Error('This ZIP is incomplete or corrupt.');
+}
+
+function checkCount(count) {
+    if (count < 1 || count > MAX_ENTRIES) {
+        throw new Error('A commentary ZIP must contain between 1 and 200 files.');
+    }
+}
+
+function checkName(name, nameBytes, seen) {
+    if (nameBytes.length > 255 || !/^.+\.(wav|json)$/iu.test(name)
+            || /[<>:"/\\|?*\u0000-\u001f\u007f-\u009f]/u.test(name)) {
+        throw new Error('A commentary ZIP must use plain WAV and JSON filenames.');
+    }
+    const key = name.normalize('NFC').toLowerCase();
+    if (seen.has(key)) {
+        throw new Error('This ZIP contains duplicate filenames.');
+    }
+    seen.add(key);
+}
+
+function checkSize(name, size, totalSize) {
+    if (size < 1) {
+        throw new Error('A commentary ZIP contains an empty file.');
+    }
+    if (name.toLowerCase().endsWith('.json') && size > MAX_JSON_BYTES) {
+        throw new Error('A timeline JSON file exceeds the 8 MiB limit.');
+    }
+    if (totalSize > MAX_BYTES) {
+        throw new Error('A commentary ZIP exceeds the 2 GiB uncompressed size limit.');
+    }
+}
+
+function updateCrc(crc, bytes) {
+    for (let index = 0; index < bytes.length; index++) {
+        crc = (crc >>> 8) ^ crcTable[(crc ^ bytes[index]) & 0xff];
+    }
+    return crc;
+}
+
+async function blobCrc(blob) {
+    let crc = -1;
+    const reader = blob.stream().getReader();
+    try {
+        while (true) {
+            const {done, value} = await reader.read();
+            if (done) {
+                return (crc ^ -1) >>> 0;
+            }
+            crc = updateCrc(crc, value);
+        }
+    } finally {
+        reader.releaseLock();
+    }
+}
+
+function putLocalHeader(entry, crc) {
+    const header = new Uint8Array(LOCAL_BYTES + entry.nameBytes.length);
+    const view = new DataView(header.buffer);
+    view.setUint32(0, LOCAL_SIGNATURE, true);
+    view.setUint16(4, 20, true);
+    view.setUint16(6, UTF8, true);
+    view.setUint16(12, 0x21, true); // January 1, 1980 in DOS date format.
+    view.setUint32(14, crc, true);
+    view.setUint32(18, entry.blob.size, true);
+    view.setUint32(22, entry.blob.size, true);
+    view.setUint16(26, entry.nameBytes.length, true);
+    header.set(entry.nameBytes, LOCAL_BYTES);
+    return header;
+}
+
+function putCentralHeader(entry, crc, localOffset) {
+    const header = new Uint8Array(CENTRAL_BYTES + entry.nameBytes.length);
+    const view = new DataView(header.buffer);
+    view.setUint32(0, CENTRAL_SIGNATURE, true);
+    view.setUint16(4, 20, true);
+    view.setUint16(6, 20, true);
+    view.setUint16(8, UTF8, true);
+    view.setUint16(14, 0x21, true);
+    view.setUint32(16, crc, true);
+    view.setUint32(20, entry.blob.size, true);
+    view.setUint32(24, entry.blob.size, true);
+    view.setUint16(28, entry.nameBytes.length, true);
+    view.setUint32(42, localOffset, true);
+    header.set(entry.nameBytes, CENTRAL_BYTES);
+    return header;
+}
+
+export async function createZip(entries) {
+    checkCount(entries.length);
+    const seen = new Set();
+    let totalSize = 0;
+    const inputs = entries.map(({name, blob}) => {
+        if (typeof name !== 'string' || !(blob instanceof Blob)) {
+            throw new Error('A commentary ZIP requires named WAV and JSON files.');
+        }
+        const nameBytes = encoder.encode(name);
+        if (decoder.decode(nameBytes) !== name) {
+            throw new Error('This filename cannot be encoded in UTF-8.');
+        }
+        checkName(name, nameBytes, seen);
+        totalSize += blob.size;
+        checkSize(name, blob.size, totalSize);
+        return {nameBytes, blob};
+    });
+
+    // Keep the WAVs as Blob parts. Only checksums and the small ZIP records are built in JavaScript.
+    const parts = [];
+    const directory = [];
+    let offset = 0;
+    let directoryBytes = 0;
+    for (const entry of inputs) {
+        const crc = await blobCrc(entry.blob);
+        const local = putLocalHeader(entry, crc);
+        const central = putCentralHeader(entry, crc, offset);
+        parts.push(local, entry.blob);
+        directory.push(central);
+        offset += local.length + entry.blob.size;
+        directoryBytes += central.length;
+    }
+    const end = new DataView(new ArrayBuffer(END_BYTES));
+    end.setUint32(0, END_SIGNATURE, true);
+    end.setUint16(8, inputs.length, true);
+    end.setUint16(10, inputs.length, true);
+    end.setUint32(12, directoryBytes, true);
+    end.setUint32(16, offset, true);
+    return new Blob([...parts, ...directory, end.buffer], {type: 'application/zip'});
+}
+
+async function readView(file, offset, size) {
+    return new DataView(await file.slice(offset, offset + size).arrayBuffer());
+}
+
+async function readDirectory(file) {
+    if (file.size < END_BYTES || file.size > MAX_BYTES + 64 * 1024 ** 2) {
+        throw new Error('This ZIP has an unsupported file size.');
+    }
+    const tailOffset = Math.max(0, file.size - END_BYTES - 0xffff);
+    const tail = await readView(file, tailOffset, file.size - tailOffset);
+    for (let offset = tail.byteLength - END_BYTES; offset >= 0; offset--) {
+        if (tail.getUint32(offset, true) !== END_SIGNATURE
+                || offset + END_BYTES + tail.getUint16(offset + 20, true) !== tail.byteLength) {
+            continue;
+        }
+        const count = tail.getUint16(offset + 10, true);
+        const size = tail.getUint32(offset + 12, true);
+        const start = tail.getUint32(offset + 16, true);
+        if (tail.getUint16(offset + 4, true) !== 0 || tail.getUint16(offset + 6, true) !== 0
+                || tail.getUint16(offset + 8, true) !== count || start + size !== tailOffset + offset
+                || size > MAX_DIRECTORY_BYTES || size < count * CENTRAL_BYTES) {
+            throw new Error('This ZIP uses an unsupported directory format.');
+        }
+        checkCount(count);
+        return {view: await readView(file, start, size), count, start};
+    }
+    throw corruptZip();
+}
+
+function readEntries({view, count, start}) {
+    const names = new Set();
+    const entries = [];
+    let offset = 0;
+    let totalSize = 0;
+    for (let index = 0; index < count; index++) {
+        if (offset + CENTRAL_BYTES > view.byteLength || view.getUint32(offset, true) !== CENTRAL_SIGNATURE) {
+            throw corruptZip();
+        }
+        const method = view.getUint16(offset + 10, true);
+        const flags = view.getUint16(offset + 8, true);
+        const allowed = UTF8 | DATA_DESCRIPTOR | (method === DEFLATE ? DEFLATE_OPTIONS : 0);
+        if ((method !== STORED && method !== DEFLATE) || (flags & ~allowed)
+                || view.getUint16(offset + 6, true) > 20 || view.getUint16(offset + 34, true) !== 0) {
+            throw new Error('This ZIP contains an unsupported file format.');
+        }
+        const creator = view.getUint16(offset + 4, true) >>> 8;
+        const attributes = view.getUint32(offset + 38, true);
+        const unixType = (creator === 3 || creator === 19) ? (attributes >>> 28) : 0;
+        if ((attributes & 0x18) || (unixType !== 0 && unixType !== 8)) {
+            throw new Error('A commentary ZIP can only contain regular files.');
+        }
+        const nameLength = view.getUint16(offset + 28, true);
+        const next = offset + CENTRAL_BYTES + nameLength + view.getUint16(offset + 30, true)
+            + view.getUint16(offset + 32, true);
+        const local = view.getUint32(offset + 42, true);
+        const crc = view.getUint32(offset + 16, true);
+        const compressed = view.getUint32(offset + 20, true);
+        const size = view.getUint32(offset + 24, true);
+        if (next > view.byteLength || local >= start || compressed > start - local
+                || (method === STORED && compressed !== size)) {
+            throw corruptZip();
+        }
+        const nameBytes = new Uint8Array(view.buffer, offset + CENTRAL_BYTES, nameLength);
+        if (!(flags & UTF8) && nameBytes.some(byte => byte >= 128)) {
+            throw new Error('This ZIP contains a filename with an unsupported encoding.');
+        }
+        let name;
+        try {
+            name = decoder.decode(nameBytes);
+        } catch {
+            throw new Error('This ZIP contains an invalid UTF-8 filename.');
+        }
+        checkName(name, nameBytes, names);
+        totalSize += size;
+        checkSize(name, size, totalSize);
+        entries.push({name, nameBytes, method, flags, local, compressed, size, crc});
+        offset = next;
+    }
+    if (offset !== view.byteLength) {
+        throw corruptZip();
+    }
+    return entries;
+}
+
+async function readLocalHeader(file, entry, nextOffset) {
+    if (entry.local + LOCAL_BYTES > nextOffset) {
+        throw corruptZip();
+    }
+    const header = await readView(file, entry.local, LOCAL_BYTES);
+    if (header.getUint32(0, true) !== LOCAL_SIGNATURE || header.getUint16(4, true) > 20
+            || header.getUint16(6, true) !== entry.flags || header.getUint16(8, true) !== entry.method
+            || header.getUint16(26, true) !== entry.nameBytes.length) {
+        throw corruptZip();
+    }
+    const nameStart = entry.local + LOCAL_BYTES;
+    const start = nameStart + entry.nameBytes.length + header.getUint16(28, true);
+    const end = start + entry.compressed;
+    const descriptor = entry.flags & DATA_DESCRIPTOR;
+    const trailerLength = nextOffset - end;
+    if (descriptor ? (trailerLength !== 12 && trailerLength !== 16) : trailerLength !== 0) {
+        throw corruptZip();
+    }
+    const name = new Uint8Array(await file.slice(nameStart, nameStart + entry.nameBytes.length).arrayBuffer());
+    if (name.some((byte, index) => byte !== entry.nameBytes[index])) {
+        throw corruptZip();
+    }
+
+    // Java's streaming ZIP writer puts CRC and sizes in a descriptor after the compressed data.
+    const values = [entry.crc, entry.compressed, entry.size];
+    if (values.some((value, index) => {
+        const localValue = header.getUint32(14 + 4 * index, true);
+        return localValue !== value && !(descriptor && localValue === 0);
+    })) {
+        throw corruptZip();
+    }
+    if (descriptor) {
+        const trailer = await readView(file, end, trailerLength);
+        const prefix = trailerLength - 12;
+        if ((prefix && trailer.getUint32(0, true) !== DESCRIPTOR_SIGNATURE)
+                || values.some((value, index) => trailer.getUint32(prefix + 4 * index, true) !== value)) {
+            throw corruptZip();
+        }
+    }
+    return start;
+}
+
+async function inflateEntry(blob, entry, type) {
+    let decompressor;
+    try {
+        decompressor = new DecompressionStream('deflate-raw');
+    } catch {
+        throw new Error('This browser cannot open compressed ZIP files.');
+    }
+    // Bound the input given to the browser inflater per pull, even for highly compressible data.
+    let offset = 0;
+    const source = new ReadableStream({
+        async pull(controller) {
+            if (offset === blob.size) {
+                controller.close();
+                return;
+            }
+            const end = Math.min(blob.size, offset + 16 * 1024);
+            controller.enqueue(new Uint8Array(await blob.slice(offset, end).arrayBuffer()));
+            offset = end;
+        }
+    });
+    let bytes = 0;
+    let crc = -1;
+    const verified = source.pipeThrough(decompressor).pipeThrough(new TransformStream({
+        transform(chunk, controller) {
+            bytes += chunk.length;
+            if (bytes > entry.size) {
+                throw corruptZip();
+            }
+            crc = updateCrc(crc, chunk);
+            controller.enqueue(chunk);
+        },
+        flush() {
+            if (bytes !== entry.size || ((crc ^ -1) >>> 0) !== entry.crc) {
+                throw corruptZip();
+            }
+        }
+    }));
+    try {
+        return await new Response(verified, {headers: {'Content-Type': type}}).blob();
+    } catch {
+        throw corruptZip();
+    }
+}
+
+export async function readZip(file) {
+    const directory = await readDirectory(file);
+    const entries = readEntries(directory);
+    const localOrder = [...entries].sort((left, right) => left.local - right.local);
+    if (localOrder[0].local !== 0) {
+        throw corruptZip();
+    }
+    // Validate the whole layout before extracting any entry. Each local record must end at the next.
+    for (let index = 0; index < localOrder.length; index++) {
+        const entry = localOrder[index];
+        const next = localOrder[index + 1]?.local ?? directory.start;
+        entry.start = await readLocalHeader(file, entry, next);
+    }
+    const result = [];
+    for (const entry of entries) {
+        const type = entry.name.toLowerCase().endsWith('.wav') ? 'audio/wav' : 'application/json';
+        let blob = file.slice(entry.start, entry.start + entry.compressed, type);
+        if (entry.method === DEFLATE) {
+            blob = await inflateEntry(blob, entry, type);
+        } else if (await blobCrc(blob) !== entry.crc) {
+            throw corruptZip();
+        }
+        result.push({name: entry.name, blob});
+    }
+    return result;
+}
