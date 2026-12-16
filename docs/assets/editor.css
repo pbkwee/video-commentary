@@ -517,9 +517,25 @@ summary { cursor: pointer; color: var(--rr-clr-primary); font-weight: var(--rr-t
 #rrid-notes li div, #rrid-guide { overflow-wrap: anywhere; white-space: pre-wrap; }
 #rrid-notes time { display: block; color: var(--rr-clr-text-muted); }
 #rrid-write, #rrid-keys { max-height: 90dvh; width: min(30rem, 94%); }
-#rrid-write label { display: block; margin-block: var(--rr-space-md) var(--rr-space-xxs); }
-#rrid-write select, #rrid-text { width: 100%; font-size: var(--rr-text-size-md); }
+#rrid-kind {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: var(--rr-space-xs);
+    margin-top: var(--rr-space-md);
+}
+#rrid-kind button { padding-inline: var(--rr-space-xxs); }
+#rrid-kind [aria-pressed=true] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--ink);
+}
+@media (max-width: 28rem) {
+    #rrid-kind { grid-template-columns: repeat(2, 1fr); }
+    #rrid-write { padding: var(--rr-space-md); }
+}
 #rrid-text {
+    width: 100%;
+    font-size: var(--rr-text-size-md);
     resize: vertical;
     margin-top: var(--rr-space-sm);
     padding: var(--rr-space-sm);
@@ -552,6 +568,6 @@ summary { cursor: pointer; color: var(--rr-clr-primary); font-weight: var(--rr-t
     #rrid-key-list { grid-template-columns: 1fr; }
     .rr-studio .rr-fine button { padding-inline: var(--rr-space-xxs); font-size: var(--rr-text-size-xs); }
 }
-#rrid-pick-area { color: var(--rr-clr-primary); margin-top: var(--rr-space-md); }
+#rrid-pick-area { color: var(--rr-clr-primary); margin-top: var(--rr-space-xs); }
 #rrid-key-list button { min-width: 0; }
 .rr-player [inert] { opacity: .55; }

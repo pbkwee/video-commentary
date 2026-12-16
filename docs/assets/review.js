@@ -18,10 +18,13 @@ export function reviewTools(video, {seek, toggle, changed, refresh, confirm}) {
     const jog = byId('jog');
     const dialog = byId('write');
     const text = byId('text');
-    let returningToNote = false;
+    const kindButtons = byId('kind').querySelectorAll('button');
+    let noteKind;
+    let pendingKind = null;
     const frame = frameArea(video, message => {
         update(message);
-        if (returningToNote && frame.area) {
+        if (pendingKind && frame.area) {
+            selectKind(pendingKind);
             openNote();
         }
     });
@@ -74,7 +77,7 @@ export function reviewTools(video, {seek, toggle, changed, refresh, confirm}) {
         // While positioning an existing draft, keep the frame and the note together.
         for (const selector of ['.rr-timeline', '.rr-transport', '#rrid-precision', '.rr-recorder',
                 '.rr-recordings', '.rr-studio-heading', '#rrid-in', '#rrid-out', '#rrid-decide']) {
-            document.querySelector(selector).inert = returningToNote;
+            document.querySelector(selector).inert = !!pendingKind;
         }
         byId('precision').hidden = !paused;
         byId('in').setAttribute('aria-pressed', start !== null);
@@ -88,7 +91,7 @@ export function reviewTools(video, {seek, toggle, changed, refresh, confirm}) {
             : range() ? 'Choose a decision or add feedback for this range.'
             : start !== null ? 'Move ahead, then mark Out.' : end !== null ? 'Move back, then mark In.'
             : paused ? 'Drag the ruler to jog. Use Area to point something out.' : 'Tap the video to pause and fine-tune.');
-        byId('clear').textContent = returningToNote ? 'Back to note' : 'Clear';
+        byId('clear').textContent = pendingKind ? 'Back to note' : 'Clear';
         const band = byId('pending');
         band.hidden = start === null && end === null;
         if (!band.hidden) {
@@ -99,7 +102,7 @@ export function reviewTools(video, {seek, toggle, changed, refresh, confirm}) {
     }
 
     function clear() {
-        returningToNote = false;
+        pendingKind = null;
         start = end = selected = null;
         frame.show(null);
         update();
@@ -107,7 +110,7 @@ export function reviewTools(video, {seek, toggle, changed, refresh, confirm}) {
 
     function show(item) {
         seek(item.frameSeconds);
-        returningToNote = false;
+        pendingKind = null;
         origin = item.frameSeconds;
         start = end = null;
         selected = item;
@@ -210,7 +213,7 @@ export function reviewTools(video, {seek, toggle, changed, refresh, confirm}) {
     byId('in').onclick = () => boundary(true);
     byId('out').onclick = () => boundary(false);
     byId('clear').onclick = () => {
-        if (returningToNote) {
+        if (pendingKind) {
             frame.show(draft.areaPercent);
             openNote();
         } else {
@@ -229,7 +232,7 @@ export function reviewTools(video, {seek, toggle, changed, refresh, confirm}) {
     byId('area').onclick = () => {
         video.pause();
         selected = null;
-        if (returningToNote && frame.drawing) {
+        if (pendingKind && frame.drawing) {
             frame.show(draft.areaPercent);
             openNote();
             return;
@@ -240,27 +243,46 @@ export function reviewTools(video, {seek, toggle, changed, refresh, confirm}) {
             video.scrollIntoView({block: 'start'});
         }
     };
-    function openNote() {
-        if (!returningToNote) {
-            text.value = '';
-            byId('kind').value = 'NOTE';
+    function selectKind(kind) {
+        noteKind = kind;
+        for (const button of kindButtons) {
+            button.setAttribute('aria-pressed', button.value === kind);
         }
-        returningToNote = false;
+    }
+
+    function pickArea(kind) {
+        dialog.close();
+        pendingKind = kind;
+        byId('area').click();
+    }
+    byId('pick-area').onclick = () => pickArea(noteKind);
+    for (const button of kindButtons) {
+        button.onclick = () => {
+            if (button.value === 'CROP_OUT' && !draft.areaPercent) {
+                pickArea(button.value);
+            } else {
+                selectKind(button.value);
+                text.focus();
+            }
+        };
+    }
+
+    function openNote() {
+        if (!pendingKind) {
+            text.value = '';
+            selectKind('NOTE');
+        }
+        pendingKind = null;
         draft = scope();
         byId('pick-area').textContent = draft.areaPercent ? 'Redraw marked area' : 'Mark area on video';
         byId('note-title').textContent = 'Feedback · ' + label(draft);
-        const kind = byId('kind');
-        kind.querySelector('[value=CROP_OUT]').disabled = !draft.areaPercent;
-        if (!draft.areaPercent && kind.value === 'CROP_OUT') {
-            kind.value = 'NOTE';
-        }
         byId('add').disabled = !draft.areaPercent && !text.value.trim();
         update();
         dialog.showModal();
         text.focus();
     }
     byId('note').onclick = () => {
-        if (returningToNote) {
+        if (pendingKind) {
             byId('clear').click();
             return;
         }
@@ -270,11 +292,6 @@ export function reviewTools(video, {seek, toggle, changed, refresh, confirm}) {
             update();
         }
         openNote();
-    };
-    byId('pick-area').onclick = () => {
-        dialog.close();
-        returningToNote = true;
-        byId('area').click();
     };
     text.oninput = () => byId('add').disabled = !text.value.trim() && !draft.areaPercent;
     text.onkeydown = event => {
@@ -286,7 +303,7 @@ export function reviewTools(video, {seek, toggle, changed, refresh, confirm}) {
     byId('dismiss').onclick = () => dialog.close();
     byId('add').onclick = () => {
         dialog.close();
-        add(byId('kind').value, text.value.trim(), draft);
+        add(noteKind, text.value.trim(), draft);
     };
 
     function move(seconds) {
@@ -337,7 +354,7 @@ export function reviewTools(video, {seek, toggle, changed, refresh, confirm}) {
         toggle();
     };
     video.addEventListener('play', () => {
-        if (returningToNote) {
+        if (pendingKind) {
             video.pause();
             return;
         }
@@ -369,7 +386,7 @@ export function reviewTools(video, {seek, toggle, changed, refresh, confirm}) {
 
     return {
         items, show,
-        hasDraft: () => (dialog.open || returningToNote) && !!text.value.trim(),
+        hasDraft: () => (dialog.open || pendingKind) && !!text.value.trim(),
         setState(recording, ready, busy) {
             locked = recording || !ready || busy;
             byId('review').hidden = recording || !ready;

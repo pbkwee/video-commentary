@@ -204,13 +204,14 @@
 </main>
 <dialog id="rrid-write" aria-labelledby="rrid-note-title">
     <h2 id="rrid-note-title">Add feedback</h2>
-    <button id="rrid-pick-area">Mark area on video</button>
-    <label for="rrid-kind">Feedback</label>
-    <select id="rrid-kind">
-        <option value="NOTE">Note</option><option value="FIX">Fix</option>
-        <option value="QUESTION">Question</option><option value="CROP_OUT">Crop out marked area</option>
-    </select>
+    <div id="rrid-kind" role="group" aria-label="Feedback type">
+        <button value="NOTE" aria-pressed="true">Note</button>
+        <button value="FIX" aria-pressed="false">Fix</button>
+        <button value="QUESTION" aria-pressed="false">Question</button>
+        <button value="CROP_OUT" aria-pressed="false">Crop out</button>
+    </div>
     <textarea rows="4" maxlength="4000" spellcheck="false" aria-label="Note text" placeholder="What should change here?" id="rrid-text"></textarea>
+    <button id="rrid-pick-area">Mark area on video</button>
     <div class="choices">
         <button id="rrid-dismiss">Cancel</button>
         <button id="rrid-add">Save note</button>
