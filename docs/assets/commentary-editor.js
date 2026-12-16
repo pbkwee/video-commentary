@@ -1,3 +1,6 @@
+import {shortcuts} from './shortcuts.js';
+import {reviewTools} from './review.js';
+import {audioFormat} from './commentary-media.js';
 import {captureSource} from './capture.js';
 
 export function clock(seconds) {
@@ -14,9 +17,9 @@ export function startEditor(storage) {
     const record = byId('record');
     const pause = byId('pause');
     const stop = byId('stop');
-    const level = byId('level');
+    const channels = byId('channels');
     const mic = byId('ifdevice_id');
-    const peak = byId('peak');
+    const stereoUnavailable = 'Stereo unavailable. Choose Auto or another microphone.';
     const comment = byId('comment');
     const markers = byId('markers');
     const recordings = root.querySelector('.rr-recordings');
@@ -27,6 +30,7 @@ export function startEditor(storage) {
     let preview;
     let burst;
     let ready = false;
+    let review;
 
     function updateTime() {
         scrub.value = video.currentTime;
@@ -47,6 +51,7 @@ export function startEditor(storage) {
         }
         comment.disabled = record.disabled = !ready || !!take || !navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode || mic.disabled || storage.busy();
         storage.onState(Boolean(take), ready);
+        review?.setState(Boolean(take), ready, storage.busy());
     }
 
     function seekTo(seconds) {
@@ -81,7 +86,12 @@ export function startEditor(storage) {
         }
         const at = row.querySelector('.rr-at');
         if (at) {
-            seekTo(Number(at.dataset.seconds));
+            const focus = [...review.items.values()].find(item => item.recordingId === row.dataset.id);
+            if (focus) {
+                review.show(focus);
+            } else {
+                seekTo(Number(at.dataset.seconds));
+            }
             if (button === at && video.getBoundingClientRect().top < 0) {
                 player.scrollIntoView({block: 'start'});
             }
@@ -121,10 +131,7 @@ export function startEditor(storage) {
             marker.style.left = 100 * seconds / video.duration + '%';
             marker.title = 'Recording at ' + clock(seconds);
             marker.setAttribute('aria-label', marker.title);
-            marker.onclick = () => {
-                closePreview();
-                seekTo(seconds);
-            };
+            marker.onclick = () => at.click();
             markers.append(marker);
         }
         updateControls();
@@ -158,7 +165,7 @@ export function startEditor(storage) {
     playbackWarning.id = 'rrid-playback-warning';
     playbackWarning.setAttribute('role', 'alert');
     playbackWarning.hidden = true;
-    video.after(playbackWarning);
+    byId('frame').after(playbackWarning);
 
     function checkEarlyEnd() {
         // Chrome can report ended at a missing sample and restart from zero on play().
@@ -191,7 +198,11 @@ export function startEditor(storage) {
     }
 
     byId('play').onclick = togglePlayback;
-    video.onclick = () => byId('play').click();
+    video.onclick = () => {
+        if (!byId('play').closest('[inert]')) {
+            byId('play').click();
+        }
+    };
     byId('start').onclick = () => {
         closePreview();
         burst = null;
@@ -225,7 +236,7 @@ export function startEditor(storage) {
         byId('speed').textContent = video.playbackRate + '×';
         byId('speed').setAttribute('aria-label', 'Playback speed ' + video.playbackRate + '×');
     };
-    const player = video.parentElement;
+    const player = video.closest('.rr-player');
     byId('fullscreen').hidden = !document.fullscreenEnabled && !video.webkitEnterFullscreen;
     byId('fullscreen').onclick = async () => {
         try {
@@ -240,43 +251,34 @@ export function startEditor(storage) {
             status.textContent = 'Full screen is unavailable.';
         }
     };
-    document.addEventListener('keydown', event => {
-        if (!ready || document.querySelector('dialog[open]') || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey ||
-                event.target.isContentEditable || event.target.matches('input:not([type=range]), textarea, select, audio')) {
-            return;
+    const showKey = shortcuts(name => {
+        const step = name === 'earlier' || name === 'later';
+        const control = step && take ? scrub : byId(name);
+        if (!ready || storage.busy() || control.closest('[inert]')) {
+            return false;
         }
-        const key = event.key.toLowerCase();
-        if (['c', 'r', 'm'].includes(key)) {
-            event.preventDefault();
-            if (event.repeat) {
-                return;
-            }
-            if (key === 'm') {
-                if (take && !pause.hidden) {
-                    pause.click();
-                }
-            } else if (!take) {
-                (key === 'c' ? comment : record).click();
-            } else if (!stop.hidden && take.kind === (key === 'c' ? 'COMMENT' : 'NARRATION')) {
+        if (name === 'comment' || name === 'record') {
+            if (!take) {
+                byId(name).click();
+            } else if (take.kind === (name === 'comment' ? 'COMMENT' : 'NARRATION')) {
                 stop.click();
             }
-            return;
-        }
-        if (scrub.disabled) {
-            return;
-        }
-        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-            event.preventDefault();
-            jump(event.key === 'ArrowLeft' ? -1 : 1);
-        } else if (event.key === 'Home') {
-            event.preventDefault();
-            byId('start').click();
-        } else if (event.key === ' ' && !event.target.matches('button, a')) {
-            event.preventDefault();
-            if (!event.repeat) {
-                togglePlayback();
+        } else if (name === 'pause') {
+            if (take && !pause.hidden) {
+                pause.click();
             }
+        } else if (name === 'play' || name === 'start') {
+            byId(name).click();
+        } else if (step && (!video.paused || take)) {
+            if (!scrub.disabled) {
+                jump(name === 'earlier' ? -1 : 1);
+            }
+        } else if (!take && !byId(name).closest('[hidden]')) {
+            byId(name).click();
+        } else {
+            return false;
         }
+        return true;
     });
 
     function enablePlayback() {
@@ -333,6 +335,7 @@ export function startEditor(storage) {
     }
     if (navigator.mediaDevices?.getUserMedia) {
         mic.onchange = async () => {
+            clearMonitor();
             if (mic.value !== 'discover') {
                 return;
             }
@@ -388,18 +391,36 @@ export function startEditor(storage) {
     }
     drawLevels();
 
-    function showLevel(amplitude) {
-        const db = 20 * Math.log10(amplitude);
-        if (amplitude >= 1) {
-            take.clipUntil = performance.now() + 1000;
-        }
-        const clipped = amplitude > 0 && performance.now() < take.clipUntil;
-        peak.dataset.clipped = String(clipped);
-        peak.textContent = clipped ? 'Clipping' : (amplitude ? db.toFixed(1) : '−∞') + ' dBFS';
-        level.value = Math.max(0, 1 + db / 60);
-        if (take?.capturing) {
+    const meters = Array.from(root.querySelectorAll('.rr-meter'), row => ({
+        row, label: row.querySelector('label'), peak: row.querySelector('output'), level: row.querySelector('meter')
+    }));
+
+    function showFormat(count) {
+        byId('format').textContent = count ? audioFormat({sampleRate: take.context.sampleRate, channels: count}) : '';
+        meters[0].label.textContent = count === 2 ? 'Left' : count ? 'Mono' : 'Input level';
+        meters[1].row.hidden = count !== 2;
+    }
+
+    channels.onchange = clearMonitor;
+
+    function showLevels(amplitudes) {
+        const now = performance.now();
+        meters.forEach((meter, index) => {
+            const amplitude = amplitudes?.[index] || 0;
+            if (!amplitudes) {
+                meter.clipUntil = 0;
+            } else if (amplitude >= 1) {
+                meter.clipUntil = now + 1000;
+            }
+            const clipped = now < meter.clipUntil;
+            const db = 20 * Math.log10(amplitude);
+            meter.peak.dataset.clipped = String(clipped);
+            meter.peak.textContent = clipped ? 'Clipping' : (amplitude ? db.toFixed(1) : '−∞') + ' dBFS';
+            meter.level.value = Math.max(0, 1 + db / 60);
+        });
+        if (amplitudes) {
             peaks.copyWithin(0, 1);
-            peaks[peaks.length - 1] = amplitude;
+            peaks[peaks.length - 1] = Math.max(...amplitudes);
             drawLevels();
         }
     }
@@ -410,7 +431,7 @@ export function startEditor(storage) {
             mapVideo();
         } else {
             take.node.port.postMessage({mapping: null});
-            showLevel(0);
+            showLevels();
         }
         pause.querySelector('span').textContent = enabled ? 'Pause mic' : 'Resume mic';
         status.textContent = enabled ? 'Recording' : 'Microphone paused';
@@ -422,7 +443,7 @@ export function startEditor(storage) {
         while (take.pending.length) {
             const chunk = take.pending[0];
             const result = await take.sink.append(chunk.offset, chunk.bytes);
-            if (result.frames !== chunk.offset + chunk.bytes.byteLength / 3) {
+            if (result.frames !== chunk.offset + chunk.bytes.byteLength / take.sink.frameBytes) {
                 throw new Error('Unexpected audio length.');
             }
             take.pending.shift();
@@ -443,15 +464,25 @@ export function startEditor(storage) {
             take.flushComplete = true;
             take.flushAcknowledged();
             releaseMicrophone();
+        } else if (data.unavailable || data.channelChange) {
+            take.interruption = data.unavailable ? stereoUnavailable : 'Input channels changed. Saved the audio captured so far.';
+            stop.click();
+        } else if (data.channels) {
+            take.sink = storage.startRecording(take.context.sampleRate, data.channels, take.focus);
+            showFormat(data.channels);
         } else if (data.anchor) {
             take.anchors.push(data.anchor);
+            // Let the worklet anchor frame zero before playback can replace its mapping.
+            if (take.anchors.length === 1 && take.kind === 'NARRATION' && take.capturing && video.paused && !video.ended) {
+                togglePlayback();
+            }
             if (take.capturing && take.anchors.length >= take.sink.maxAnchors) {
                 stop.click();
             }
         } else if (data.bytes) {
             take.pending.push({offset: take.frames, bytes: data.bytes});
-            take.frames += data.bytes.byteLength / 3;
-            if (take.capturing && take.frames * 3 >= take.sink.maxBytes) {
+            take.frames += data.bytes.byteLength / take.sink.frameBytes;
+            if (take.capturing && take.frames * take.sink.frameBytes >= take.sink.maxBytes) {
                 stop.click();
             }
             if (take.pending.length === 1) {
@@ -461,7 +492,7 @@ export function startEditor(storage) {
                 status.textContent = 'Recording paused while audio is saved. Resume when ready.';
             }
         } else if (take.capturing) {
-            showLevel(data.peak);
+            showLevels(data.peaks);
             byId('elapsed').textContent = clock(data.frames / take.context.sampleRate);
         }
     }
@@ -470,13 +501,13 @@ export function startEditor(storage) {
         take.stream?.getTracks().forEach(track => track.stop());
         take.node?.port.close();
         take.context?.close();
-        showLevel(0);
+        showLevels();
         root.dataset.recording = 'false';
     }
 
     function resetRecorder() {
         take = null;
-        mic.disabled = false;
+        channels.disabled = mic.disabled = false;
         record.hidden = comment.hidden = false;
         pause.hidden = stop.hidden = true;
         pause.disabled = stop.disabled = true;
@@ -498,18 +529,19 @@ export function startEditor(storage) {
             video.pause();
         }
         take = {kind, pinned, resumeVideo, frames: 0, anchors: [], pending: []};
-        mic.disabled = true;
+        take.focus = pinned != null ? review.voiceTarget() : null;
+        channels.disabled = mic.disabled = true;
         updateControls();
-        peaks.fill(0);
-        drawLevels();
-        byId('elapsed').textContent = '0:00';
+        clearMonitor();
         status.textContent = 'Connecting to the microphone…';
         try {
             take.context = new AudioContext();
             await take.context.resume();
+            const stereo = channels.value === 'stereo';
+            const mono = channels.value === 'mono';
             take.stream = await navigator.mediaDevices.getUserMedia({audio: {
                 deviceId: mic.value ? {exact: mic.value} : undefined,
-                channelCount: 1, sampleSize: 24,
+                channelCount: stereo ? {exact: 2} : {ideal: 2}, sampleSize: 24,
                 echoCancellation: false, autoGainControl: false, noiseSuppression: false
             }});
             listMicrophones();
@@ -520,8 +552,13 @@ export function startEditor(storage) {
             } finally {
                 URL.revokeObjectURL(module);
             }
+            const track = take.stream.getAudioTracks()[0];
+            const single = mono || track.getSettings().channelCount === 1;
             const node = new AudioWorkletNode(context, 'video-commentary-microphone', {
-                channelCount: 1, channelCountMode: 'explicit'
+                // Never upmix a single input into two copies. Mono uses Web Audio's speaker downmix.
+                channelCount: single ? 1 : 2, channelCountMode: 'clamped-max',
+                channelInterpretation: single ? 'speakers' : 'discrete',
+                processorOptions: {requireStereo: stereo}
             });
             take.node = node;
             node.port.onmessage = receiveAudio;
@@ -530,16 +567,14 @@ export function startEditor(storage) {
             const silent = context.createGain();
             silent.gain.value = 0;
             node.connect(silent).connect(context.destination);
-            take.sink = storage.startRecording(context.sampleRate);
             record.hidden = comment.hidden = true;
             stop.hidden = pause.hidden = false;
             stop.querySelector('span').textContent = pinned != null ? 'Save comment' : 'Save narration';
-            stop.querySelector('kbd').textContent = pinned != null ? 'C' : 'R';
-            stop.setAttribute('aria-keyshortcuts', pinned != null ? 'c' : 'r');
+            showKey(stop, pinned != null ? 'comment' : 'record');
             hint.textContent = pinned != null ? 'Pinned at ' + clock(pinned) + (resumeVideo ? ' · Video resumes after saving.' : '')
                 : 'Play, pause or seek while you narrate.';
             pause.disabled = stop.disabled = false;
-            take.stream.getAudioTracks()[0].onended = () => stop.click();
+            track.onended = () => stop.click();
             setCapture(true);
         } catch (error) {
             releaseMicrophone();
@@ -547,9 +582,13 @@ export function startEditor(storage) {
             if (resumeVideo && video.paused) {
                 togglePlayback();
             }
-            status.textContent = error.name === 'NotAllowedError'
-                ? 'Allow microphone access and try again.'
-                : 'Could not start recording. Check microphone access.';
+            if (channels.value === 'stereo' && error.name === 'OverconstrainedError' && error.constraint !== 'deviceId') {
+                status.textContent = stereoUnavailable;
+            } else {
+                status.textContent = error.name === 'NotAllowedError'
+                    ? 'Allow microphone access and try again.'
+                    : 'Could not start recording. Check microphone access.';
+            }
         }
     }
 
@@ -575,7 +614,7 @@ export function startEditor(storage) {
         if (!take.flushComplete) {
             take.capturing = false;
             take.stream.getTracks().forEach(track => track.stop());
-            showLevel(0);
+            showLevels();
             root.dataset.recording = 'false';
             // A mobile browser may suspend both the audio thread and resume().
             // Retain the worklet and queue until the last PCM block arrives.
@@ -599,8 +638,12 @@ export function startEditor(storage) {
             }
         }
         if (!take.frames) {
+            const {interruption, resumeVideo} = take;
             resetRecorder();
-            status.textContent = 'No audio captured. Check your microphone and try again.';
+            status.textContent = interruption || 'No audio captured. Check your microphone and try again.';
+            if (resumeVideo && video.paused) {
+                togglePlayback();
+            }
             return;
         }
         byId('elapsed').textContent = clock(take.frames / take.context.sampleRate);
@@ -611,9 +654,9 @@ export function startEditor(storage) {
             if (result.frames !== take.frames) {
                 throw new Error('Unexpected recording length.');
             }
-            const {resumeVideo, pinned} = take;
+            const {resumeVideo, pinned, interruption} = take;
             resetRecorder();
-            status.textContent = pinned != null ? 'Comment saved at ' + clock(pinned) : 'Narration saved.';
+            status.textContent = interruption || (pinned != null ? 'Comment saved at ' + clock(pinned) : 'Narration saved.');
             if (resumeVideo && video.paused) {
                 togglePlayback();
             }
@@ -632,18 +675,30 @@ export function startEditor(storage) {
     });
 
     function clearMonitor() {
+        showFormat(0);
+        showLevels();
         peaks.fill(0);
         drawLevels();
         byId('elapsed').textContent = '0:00';
         status.textContent = 'Ready to record';
     }
 
+    review = reviewTools(video, {
+        seek(seconds) {
+            closePreview();
+            seekTo(seconds);
+        },
+        toggle: togglePlayback, refresh: updateControls, changed: storage.reviewChanged, confirm: storage.confirmAction
+    });
+    updateControls();
     return {
+        review,
         clearMonitor,
         updateControls,
         drawLevels,
         clearVideo() {
             closePreview();
+            review.reset();
             burst = null;
             video.pause();
             video.removeAttribute('src');

@@ -1,10 +1,10 @@
 # Video Commentary
 
-Watch an MP4 and say what you would change, right where you would change it. Pin a voice note to a moment, or record narration while the footage plays. Give your editor a ZIP with 24-bit WAV recordings and a JSON timeline for each take.
+Pause an MP4 where something catches your eye. Mark a passage to cut, keep or shorten, draw a box around a distraction or talk through a change. Send your editor one ZIP with the review, any mono or stereo 24-bit WAV recordings and their JSON timelines. The original video stays unchanged.
 
 **All media processing happens on your device.** The app has no sign-in, uploads, analytics or AI connection. Once the page has loaded, you can disconnect and keep working in that tab. [What stays private and what a ZIP reveals](PRIVACY.md).
 
-![Video Commentary showing a narration and a pinned voice note on the same timeline](editor.png)
+![Video Commentary with a box around three birds and the Cut, Keep and Shorten shortcuts below a marked range](editor.png)
 
 ## Try it locally
 
@@ -18,21 +18,37 @@ Open [http://127.0.0.1:8000/](http://127.0.0.1:8000/) in a modern browser. Stop 
 
 Double-clicking `index.html` opens a `file://` URL. Browsers commonly block [JavaScript modules loaded this way](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Modules#troubleshooting). A local server gives the modules a shared origin. [Microphone access](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia) also requires a secure context. Use localhost on the same computer or HTTPS on a web host.
 
-## Record a review
+## Review a video
 
-1. Choose **Open MP4**. The original file stays unchanged. Select your microphone, use headphones and make a short test recording. Turn down the input gain if the meter shows clipping.
-2. Drag the timeline or use **←** and **→**. One press skips two seconds. Rapid repeats jump 10, 30 and 60 seconds from where you started, then cover larger portions of the video. On touchscreens, tap the **−2s** and **+2s** buttons.
-3. Press **C** to pause the video and pin a comment. Press **C** again to finish. For narration, press **R** to start and finish. You can play, pause or seek while narrating. **M** pauses just the microphone.
-4. Select a marker or timestamp to revisit a moment. **Listen** plays the recording. The bin button asks before removing a take from this review. Existing ZIPs stay unchanged.
-5. Choose **Export all ZIP**. Check that the download finished, then click **I saved the ZIP**. Each row also has a **ZIP** button for just that take.
+1. Choose **Open MP4**. Tap the picture or press **Space** to pause. Drag the ruler under the player to find the right moment. Tap **−0.2** or **+0.2** to jog in small steps. Try **Replay 2s** to hear the lead-in again, or **Back to pause** to return to where you stopped.
+2. For a passage, mark **In** (I), move to the other end and mark **Out** (O). Choose **Cut** (X), **Keep** (F) or **Shorten** (S). You can also mark Out first and work backwards. **Undo last review change** lets you reconsider.
+3. For a written note, press **N** at a moment or with a range selected. Choose Note, Fix or Question. To point at something, choose **Mark area on video** and drag a box or tap two opposite corners. For example, select **Crop out marked area** and write “Remove the boom mic, keep the actor’s hand.” Press Enter to save or Shift+Enter for a new line.
+4. For a voice note, press **C** to pin a comment, then **C** again to finish. Use **Area** (A) first to include a box. For narration, **R** starts recording and playback. You can seek or pause the video while you talk. **M** pauses the microphone. Press **R** again to finish. Use headphones and check the input level with a short test recording.
+5. Select a marker or timestamp to see the frame and any marked area. **Listen** plays a recording. Choose **Export all ZIP** to save the review, even if you only wrote notes. Check the download before clicking **I saved the ZIP**. Each audio row also has a **ZIP** button for just that take and its associated marks.
 
-**Export before leaving.** Saving a take keeps it in this tab. Closing or reloading can lose your work. The app requests a browser warning for unexported changes, but [some browsers skip it](https://developer.mozilla.org/en-US/docs/Web/API/Window/beforeunload_event), particularly on mobile. Export regularly during long sessions.
+While paused, **←** and **→** jog by 0.2 seconds. While playing, they skip like **−2s** and **+2s**. Rapid repeats jump 10, 30 and 60 seconds from the starting point, then cover larger parts of the video. Use **Shortcuts** to change the keys. These preferences apply to every video in this browser and stay out of your ZIP.
+
+**Export before leaving.** Notes and recordings live in this tab. Closing or reloading can lose your work. The app requests a browser warning for unexported changes, but [some browsers skip it](https://developer.mozilla.org/en-US/docs/Web/API/Window/beforeunload_event), particularly on mobile. Export regularly during long sessions.
+
+## Set up your microphone
+
+Choose a microphone and **Recording channels** before starting a take. The browser remembers your channel choice for future videos.
+
+| Mode | What gets recorded |
+| --- | --- |
+| Auto (default) | One or two channels, depending on what the browser delivers. |
+| Mono | One channel. Stereo input is mixed down. Useful for a single voice. |
+| Stereo | Left and right stay separate. If two channels are unavailable, choose Auto or another input. |
+
+Make a short test recording. The recorder shows the WAV format, for example **48 kHz · 24-bit · Stereo**. Each channel has its own level meter and clipping warning. If you see **Clipping**, turn down the input gain and record again. The microphone and browser determine the quality of the original signal.
+
+For two microphones on one interface, try speaking into each in turn. Check that the corresponding meter moves. A stereo recording uses twice the space of mono at the same sample rate. You can mix both formats in a single review ZIP.
 
 ## Hand off the cut
 
-- **Working with an editor or your favourite “minion”?** If they already have the same MP4, send just the ZIP. They open the MP4, choose **Import ZIP**, listen to your notes and add their own. Send back a fresh export to continue the review.
-- **Comparing reviews?** Import multiple ZIPs against the same cut. Each take shows when it was recorded, newest first. Two notes at 1:12 can share a marker and still appear separately. Repeated imports skip matching recording IDs. Open the latest ZIP on its own to respect deletions from an earlier round.
-- **Working with an AI editing assistant?** Give it the WAV and matching JSON and ask it to turn spoken suggestions into an edit list. For example, “Group comments by video time. Show the newest suggestion first and flag conflicting directions.” Use a trusted local tool for sensitive material. Sending files to a hosted assistant shares them with that provider.
+- **Working with an editor or your favourite “minion”?** If they already have the same MP4, send just the ZIP. They open the MP4, choose **Import ZIP**, review the marked frames and add their own notes. For a review with annotations, you can also confirm a different resolution of the same cut. Check that timing and framing match. Send back a fresh export to continue the review.
+- **Comparing reviews?** Import multiple ZIPs against the same cut. Each take shows when it was recorded, newest first. Two notes at 1:12 can share a marker and still appear separately. Repeated imports skip matching recording and annotation IDs. Open the latest ZIP on its own to respect deletions from an earlier round.
+- **Working with an AI editing assistant?** Give it `review.json` and any WAV and timeline pairs. Ask it to turn the marked ranges, boxes and spoken suggestions into an edit list. For example, “Group comments by video time. Show the newest suggestion first and flag conflicting directions.” Use a trusted local tool for sensitive material. Sending files to a hosted assistant shares them with that provider.
 
 ## Put it on a web server
 

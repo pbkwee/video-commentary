@@ -29,7 +29,7 @@
         <div class="welcome">
             <div class="intro">
                 <h1>Talk through<br>the <em>cut.</em></h1>
-                <p>Pin a voice note to a frame or narrate as you watch. Send your editor a ZIP with 24-bit WAV audio and precise video timestamps.</p>
+                <p>Mark a cut, point out a detail or narrate as you watch. Send your editor a ZIP with notes, timestamps and 24-bit WAV audio.</p>
                 <div class="rr-local-picker">
                     <label class="rr-input-label" for="rrid-iflocal_video">Open MP4 <span aria-hidden="true">→</span></label>
                     <input accept="video/mp4,.mp4" type="file" id="rrid-iflocal_video" disabled>
@@ -62,34 +62,69 @@
         <details>
             <summary>How do I share a review?</summary>
             <p>Give your editor the ZIP and the same MP4. They can open the video, import the ZIP, listen at each marker and add their own notes. Export a new ZIP for the next round.</p>
-            <p>Working with an AI editor? The WAV files hold your instructions and the JSON files say where they apply. You decide what to share. This page never sends files to an AI service.</p>
+            <p>Working with an AI editor? The review JSON lists notes, marked areas and edit decisions. Each WAV recording has a matching JSON timeline. You decide what to share. This page never sends files to an AI service.</p>
         </details>
     </section>
     <div id="rrid-local-studio" hidden>
         <div class="rr-studio-heading">
             <button id="rrid-change" type="button" class="rr-back">Change video</button>
             <h1 id="rrid-filename"></h1>
+            <button id="rrid-shortcuts">Shortcuts</button>
         </div>
         <div class="rr-workspace">
             <section class="rr-panel rr-player" aria-label="Video player">
-                <video id="rrid-video" controls disableremoteplayback playsinline preload="metadata"></video>
+                <div id="rrid-frame">
+                    <video id="rrid-video" controls disableremoteplayback playsinline preload="metadata"></video>
+                    <div id="rrid-picture"><div id="rrid-box" hidden></div></div>
+                </div>
                 <div class="rr-timeline">
                     <input min="0" max="1" step="0.01" aria-label="Video position" type="range" name="video_position" value="0" id="rrid-ifvideo_position" />
+                    <div id="rrid-bands"><i id="rrid-pending" hidden></i></div>
                     <div id="rrid-markers"></div>
                 </div>
                 <div class="rr-transport">
                     <output id="rrid-time" for="rrid-ifvideo_position" aria-live="off">0:00 / 0:00</output>
                     <div class="rr-playback">
                         <button id="rrid-start" type="button" aria-label="Go to start" title="Go to start (Home)"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="M5 5v14M19 5 9 12l10 7Z"/></svg></button>
-                        <button id="rrid-back" type="button" aria-label="Rewind two seconds" title="Rewind (←), repeat to go farther">−2s</button>
+                        <button id="rrid-back" type="button" aria-label="Rewind two seconds" title="Rewind, repeat to go farther">−2s</button>
                         <button id="rrid-play" type="button" aria-label="Play" title="Play or pause (Space)"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="M6 4v16l14-8Z"/></svg><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="M8 5v14M16 5v14"/></svg></button>
-                        <button id="rrid-forward" type="button" aria-label="Advance two seconds" title="Advance (→), repeat to go farther">+2s</button>
+                        <button id="rrid-forward" type="button" aria-label="Advance two seconds" title="Advance, repeat to go farther">+2s</button>
                     </div>
                     <div class="rr-video-options">
                         <button id="rrid-speed" type="button" title="Change playback speed" aria-label="Playback speed 1×">1×</button>
                         <button id="rrid-mute" type="button" aria-label="Mute video" title="Toggle video sound"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="M11 4 6 9H2v6h4l5 5ZM15 8q4 4 0 8M18 5q7 7 0 14"/></svg><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="M11 4 6 9H2v6h4l5 5ZM16 9l6 6m0-6-6 6"/></svg></button>
                         <button id="rrid-fullscreen" type="button" aria-label="Full screen" title="Toggle full screen"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></svg></button>
                     </div>
+                </div>
+                <div id="rrid-review">
+                    <div id="rrid-precision">
+                        <div class="rr-jog-row">
+                            <button id="rrid-earlier" aria-label="Jog 0.2 seconds earlier">−0.2</button>
+                            <div id="rrid-jog" role="slider" tabindex="0" aria-label="Jog on a six second ruler" aria-valuemin="0"></div>
+                            <button id="rrid-later" aria-label="Jog 0.2 seconds later">+0.2</button>
+                        </div>
+                        <div class="rr-jog-row rr-fine">
+                            <button id="rrid-replay">Replay 2s</button>
+                            <output id="rrid-precise" aria-live="off"></output>
+                            <button id="rrid-return">Back to pause</button>
+                        </div>
+                    </div>
+                    <div class="rr-review-tools">
+                        <button id="rrid-note">Note<kbd>N</kbd></button>
+                        <button id="rrid-area" aria-pressed="false">Area<kbd>A</kbd></button>
+                        <button id="rrid-in" aria-pressed="false">Mark in<kbd>I</kbd></button>
+                        <button id="rrid-out" aria-pressed="false">Mark out<kbd>O</kbd></button>
+                    </div>
+                    <div id="rrid-selection" hidden>
+                        <output id="rrid-span"></output>
+                        <button id="rrid-clear">Clear</button>
+                    </div>
+                    <div id="rrid-decide" hidden>
+                        <button id="rrid-cut">Cut<kbd>X</kbd></button>
+                        <button id="rrid-keep">Keep<kbd>F</kbd></button>
+                        <button id="rrid-shorten">Shorten<kbd>S</kbd></button>
+                    </div>
+                    <p id="rrid-guide" class="rr-help" role="status"></p>
                 </div>
             </section>
             <section class="rr-panel rr-recorder" aria-labelledby="rrid-recorder-title">
@@ -108,36 +143,55 @@
                         <option value="" selected="selected">Default microphone</option>
                         <option value="discover">Find microphones…</option>
                     </select>
-                    <div class="rr-meter-label">
-                        <label for="rrid-level">Input level</label><output id="rrid-peak" aria-live="off">−∞ dBFS</output>
+                    <div class="rr-meter-label rr-channels">
+                        <label for="rrid-channels">Recording channels</label>
+                        <select id="rrid-channels">
+                            <option value="auto">Auto</option>
+                            <option value="mono">Mono</option>
+                            <option value="stereo">Stereo</option>
+                        </select>
                     </div>
-                    <meter id="rrid-level" min="0" max="1" low="0.02" high="0.85" optimum="0.3" value="0"></meter>
+                    <output id="rrid-format" aria-label="Recording format"></output>
+                    <div class="rr-meter">
+                        <div class="rr-meter-label">
+                            <label for="rrid-level">Input level</label><output id="rrid-peak" aria-live="off">−∞ dBFS</output>
+                        </div>
+                        <meter id="rrid-level" min="0" max="1" low="0.02" high="0.85" optimum="0.3" value="0"></meter>
+                    </div>
+                    <div class="rr-meter" hidden>
+                        <div class="rr-meter-label">
+                            <label for="rrid-level-right">Right</label><output id="rrid-peak-right" aria-live="off">−∞ dBFS</output>
+                        </div>
+                        <meter id="rrid-level-right" min="0" max="1" low="0.02" high="0.85" optimum="0.3" value="0"></meter>
+                    </div>
                 </div>
                 <div class="rr-actions">
                     <button id="rrid-comment" type="button" aria-keyshortcuts="c"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0ZM15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"/></svg><span>Comment at <span id="rrid-at">0:00</span></span><kbd>C</kbd></button>
                     <button id="rrid-record" type="button" aria-keyshortcuts="r"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="M2 10v4m4-9v14M10 2v20m4-15v10m4-12v14m4-9v4"/></svg><span>Record narration</span><kbd>R</kbd></button>
                     <button id="rrid-stop" type="button" hidden><span>Save recording</span><kbd></kbd></button>
                     <button id="rrid-pause" type="button" aria-keyshortcuts="m" hidden><span>Pause mic</span><kbd>M</kbd></button>
-                    <p class="rr-help" id="rrid-hint">Comments pause the video. Narration follows playback.</p>
+                    <p class="rr-help" id="rrid-hint">Comments pause the video. Narration starts playback.</p>
                 </div>
             </section>
         </div>
         <section class="rr-panel rr-recordings" aria-label="Local recordings">
             <div class="rr-bundle-actions">
-                <h2>Recordings <span id="rrid-count">0</span></h2>
+                <h2>Review <span id="rrid-review-count">0</span> · Audio <span id="rrid-count">0</span></h2>
                 <div class="rr-local-picker">
                     <label class="rr-input-label" for="rrid-iflocal_bundle">Import ZIP</label>
                     <input type="file" accept=".zip,application/zip" id="rrid-iflocal_bundle">
                 </div>
                 <button type="button" id="rrid-export-all" disabled><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg> Export all ZIP</button>
             </div>
-            <p class="rr-help">Export before leaving this tab. The ZIP contains your audio and timestamps. Keep the MP4 separately.</p>
+            <p class="rr-help">Export before leaving this tab. The ZIP includes your review, audio and timestamps. Keep the MP4 separately.</p>
             <p id="rrid-bundle-status" role="status"></p>
+            <button id="rrid-undo" disabled>Undo last review change</button>
+            <ul id="rrid-notes" aria-label="Review notes and decisions"></ul>
             <ul id="rrid-history"></ul>
             <template id="rrid-take-template">
                 <li class="rr-take">
                     <button type="button" class="rr-at"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0ZM15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"/></svg><span></span></button>
-                    <strong></strong><span class="rr-duration"></span><time></time><span class="rr-take-state"></span>
+                    <strong></strong><span class="rr-duration"></span><div class="rr-take-info"><time></time><span class="rr-format"></span></div><span class="rr-take-state"></span>
                     <button class="rr-listen" type="button" aria-expanded="false"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="M3 15v-3a9 9 0 0 1 18 0v3M3 14h4v7H5a2 2 0 0 1-2-2ZM21 14h-4v7h2a2 2 0 0 0 2-2Z"/></svg> Listen</button>
                     <button class="rr-export" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg> ZIP</button>
                     <button class="rr-delete" type="button" title="Delete recording">
@@ -148,6 +202,27 @@
         </section>
     </div>
 </main>
+<dialog id="rrid-write" aria-labelledby="rrid-note-title">
+    <h2 id="rrid-note-title">Add feedback</h2>
+    <button id="rrid-pick-area">Mark area on video</button>
+    <label for="rrid-kind">Feedback</label>
+    <select id="rrid-kind">
+        <option value="NOTE">Note</option><option value="FIX">Fix</option>
+        <option value="QUESTION">Question</option><option value="CROP_OUT">Crop out marked area</option>
+    </select>
+    <textarea rows="4" maxlength="4000" spellcheck="false" aria-label="Note text" placeholder="What should change here?" id="rrid-text"></textarea>
+    <div class="choices">
+        <button id="rrid-dismiss">Cancel</button>
+        <button id="rrid-add">Save note</button>
+    </div>
+</dialog>
+<dialog id="rrid-keys" aria-labelledby="rrid-keys-title">
+    <h2 id="rrid-keys-title">Your shortcuts</h2>
+    <p>Choose an action, then press a key. Saved in this browser for all videos.</p>
+    <div id="rrid-key-list"></div>
+    <p id="rrid-key-message" role="status"></p>
+    <div class="choices"><button id="rrid-defaults">Reset keys</button><button id="rrid-done">Done</button></div>
+</dialog>
 <dialog id="rrid-confirm" aria-labelledby="rrid-question" aria-describedby="rrid-consequence">
     <h2 id="rrid-question"></h2>
     <p id="rrid-consequence"></p>

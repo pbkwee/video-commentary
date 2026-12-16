@@ -11,7 +11,7 @@ const DATA_DESCRIPTOR = 1 << 3;
 const DEFLATE_OPTIONS = 6;
 const STORED = 0;
 const DEFLATE = 8;
-const MAX_ENTRIES = 200;
+const MAX_ENTRIES = 201; // 100 WAV/JSON pairs plus review.json.
 const MAX_BYTES = 2 * 1024 ** 3;
 const MAX_JSON_BYTES = 8 * 1024 ** 2;
 const MAX_DIRECTORY_BYTES = 2 * 1024 ** 2;
@@ -31,7 +31,7 @@ function corruptZip() {
 
 function checkCount(count) {
     if (count < 1 || count > MAX_ENTRIES) {
-        throw new Error('A commentary ZIP must contain between 1 and 200 files.');
+        throw new Error('A commentary ZIP must contain between 1 and 201 files.');
     }
 }
 

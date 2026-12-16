@@ -23,8 +23,8 @@ await assert.rejects(createZip([
     {name: 'Scène.WAV', blob: new Blob(['x'])},
     {name: 'sce\u0300ne.wav', blob: new Blob(['x'])}
 ]), /duplicate filenames/);
-await assert.rejects(createZip([]), /between 1 and 200/);
-await assert.rejects(createZip(Array(201).fill({name: 'a.wav', blob: new Blob(['x'])})), /between 1 and 200/);
+await assert.rejects(createZip([]), /between 1 and 201/);
+await assert.rejects(createZip(Array(202).fill({name: 'a.wav', blob: new Blob(['x'])})), /between 1 and 201/);
 await assert.rejects(createZip([{name: 'empty.wav', blob: new Blob()}]), /empty file/);
 const oversized = new Blob(['x']);
 Object.defineProperty(oversized, 'size', {value: 8 * 1024 ** 2 + 1});

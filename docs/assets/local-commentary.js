@@ -1,5 +1,6 @@
+import {readReview} from './review-data.js';
 import {clock, startEditor} from './commentary-editor.js';
-import {makeTake, readTake} from './commentary-media.js';
+import {audioFormat, frameBytes, makeTake, readTake} from './commentary-media.js';
 import {createZip, readZip} from './commentary-zip.js';
 
 const byId = name => document.getElementById('rrid-' + name);
@@ -16,26 +17,31 @@ let videoId;
 let busy = false;
 let preparedZip;
 let editedCollection = false;
+let review;
 
 const theme = byId('theme');
-const preference = 'video-commentary.theme';
-try {
-    const saved = localStorage.getItem(preference);
-    if (Array.from(theme.options).some(option => option.value === saved)) {
-        theme.value = saved;
+for (const select of [theme, byId('channels')]) {
+    const key = select === theme ? 'video-commentary.theme' : 'video-commentary.channels';
+    try {
+        const saved = localStorage.getItem(key);
+        if (Array.from(select.options).some(option => option.value === saved)) {
+            select.value = saved;
+        }
+    } catch {
+        // Storage may be disabled. The selector still works in this tab.
     }
-} catch {
-    // Storage may be disabled. The selector still works in this tab.
+    select.addEventListener('change', () => {
+        try {
+            localStorage.setItem(key, select.value);
+        } catch {
+            // The current choice remains active until reload.
+        }
+    });
 }
 document.documentElement.dataset.theme = theme.value;
 theme.onchange = () => {
     document.documentElement.dataset.theme = theme.value;
     editor.drawLevels();
-    try {
-        localStorage.setItem(preference, theme.value);
-    } catch {
-        // The current theme remains active until reload.
-    }
 };
 
 function confirmAction(question, consequence, label, action) {
@@ -61,13 +67,13 @@ function clearBundleMessage() {
 }
 
 function hasUnsaved() {
-    return busy || editedCollection || Array.from(takes.values()).some(take => !take.exported);
+    return busy || editedCollection || review?.hasDraft() || Array.from(takes.values()).some(take => !take.exported);
 }
 
 function updateActions(recording, ready) {
     change.disabled = recording || busy;
     bundle.disabled = recording || busy || !ready;
-    exportAll.disabled = recording || busy || !takes.size;
+    exportAll.disabled = recording || busy || (!takes.size && !review?.items.size);
     for (const button of history.querySelectorAll('.rr-export, .rr-delete')) {
         button.disabled = recording || busy;
     }
@@ -93,6 +99,7 @@ function addTake({metadata, wav}, imported) {
     } else {
         time.textContent = 'Date unknown';
     }
+    row.querySelector('.rr-format').textContent = audioFormat(metadata);
     const state = row.querySelector('.rr-take-state');
     state.textContent = imported ? 'Imported' : 'In this tab';
     const url = URL.createObjectURL(wav);
@@ -100,6 +107,7 @@ function addTake({metadata, wav}, imported) {
     const take = {metadata, wav, url, state, exported: imported};
     row.querySelector('.rr-export').onclick = () => exportTakes([take]);
     const id = metadata.recordingId.toLowerCase();
+    row.dataset.id = id;
     const description = row.querySelector('strong').textContent.toLowerCase() + ' at ' + clock(seconds);
     const remove = row.querySelector('.rr-delete');
     remove.setAttribute('aria-label', 'Delete ' + description);
@@ -109,7 +117,8 @@ function addTake({metadata, wav}, imported) {
             clearBundleMessage();
             editor.clearMonitor();
             takes.delete(id);
-            editedCollection = takes.size > 0 && (editedCollection || take.exported);
+            review.removeVoice(id);
+            editedCollection = (takes.size > 0 || review.items.size > 0) && (editedCollection || take.exported);
             const focus = row.nextElementSibling || row.previousElementSibling;
             row.remove();
             URL.revokeObjectURL(url);
@@ -126,34 +135,44 @@ function addTake({metadata, wav}, imported) {
 }
 
 // Keep short browser-managed Blobs instead of a growing JS sample buffer. The app does not persist media.
-function startRecording(sampleRate) {
+function startRecording(sampleRate, channels, focus) {
+    const stride = frameBytes(channels);
     clearBundleMessage();
     const createdAt = new Date().toISOString();
     const chunks = [];
     let frames = 0;
     return {
+        frameBytes: stride,
         // Stop with room for the last audio block, metadata and ZIP headers.
         maxBytes: 2 ** 31 - 12 * 1024 * 1024,
         maxAnchors: 32000,
         append(offset, bytes) {
-            if (offset !== frames) {
+            if (offset !== frames || bytes.byteLength % stride) {
                 throw new Error('Audio frame offset mismatch.');
             }
             chunks.push(new Blob([bytes]));
-            frames += bytes.byteLength / 3;
+            frames += bytes.byteLength / stride;
             return {frames};
         },
         finish(anchors, kind) {
-            const take = makeTake({pcm: new Blob(chunks), sampleRate, anchors, kind, createdAt,
+            const take = makeTake({pcm: new Blob(chunks), sampleRate, channels, anchors, kind, createdAt,
                 video: source, videoId, recordingId: crypto.randomUUID()});
             addTake(take, false);
+            review.attachVoice(focus, take.metadata.recordingId);
             message.textContent = 'Take added. Export a ZIP to keep it.';
             return {frames};
         }
     };
 }
 
-const editor = startEditor({startRecording, onState: updateActions, busy: () => busy, hasUnsaved});
+const editor = startEditor({
+    startRecording, confirmAction, onState: updateActions, busy: () => busy, hasUnsaved,
+    reviewChanged() {
+        clearBundleMessage();
+        editedCollection = !!(review.items.size || takes.size);
+    }
+});
+review = editor.review;
 
 if (window.top !== window.self) {
     byId('open-status').textContent = 'Open Video Commentary in its own tab to use the editor.';
@@ -212,10 +231,10 @@ video.addEventListener('error', () => {
 });
 
 change.onclick = () => {
-    if (takes.size) {
+    if (takes.size || review.items.size) {
         confirmAction('Change video?', hasUnsaved()
             ? 'Unexported changes will be lost. Cancel and export a ZIP to keep them.'
-            : 'This clears the recordings from this tab. You can import them again from a saved ZIP.',
+            : 'This clears the review from this tab. You can reopen it from a saved ZIP.',
             'Change video', clearProject);
     } else {
         clearProject();
@@ -231,6 +250,7 @@ function clearProject() {
         URL.revokeObjectURL(take.url);
     }
     takes.clear();
+    editor.updateControls();
     source = null;
     history.replaceChildren();
     byId('count').textContent = '0';
@@ -256,20 +276,28 @@ async function runBundleAction(progress, action) {
     }
 }
 
-function exportTakes(selection) {
-    const all = selection.length === takes.size;
+function exportTakes(selection, includeReview = false) {
+    const all = selection.length === takes.size && (includeReview || [...review.items.values()].every(item => item.recordingId));
     return runBundleAction('Preparing ZIP on this device…', async () => {
         const entries = [];
         for (const {metadata, wav} of selection) {
             entries.push({name: metadata.wavName, blob: wav},
                 {name: metadata.jsonName, blob: new Blob([JSON.stringify(metadata)], {type: 'application/json'})});
         }
+        const items = [...review.items.values()].filter(item => includeReview ||
+            item.recordingId === selection[0]?.metadata.recordingId.toLowerCase());
+        if (items.length) {
+            const data = {version: 1, video: {name: source.name, bytes: source.size, width: video.videoWidth,
+                height: video.videoHeight, durationSeconds: video.duration}, items};
+            readReview(data, video.duration);
+            entries.push({name: 'review.json', blob: new Blob([JSON.stringify(data)], {type: 'application/json'})});
+        }
         const zip = await createZip(entries);
         const link = document.createElement('a');
         preparedZip = URL.createObjectURL(zip);
         link.href = preparedZip;
-        link.download = selection.length === 1 ? selection[0].metadata.wavName.replace(/\.wav$/, '.zip')
-            : selection[0].metadata.videoPath.slice(0, -4) + ' - commentary.zip';
+        link.download = selection.length === 1 && !items.length ? selection[0].metadata.wavName.replace(/\.wav$/, '.zip')
+            : source.name.slice(0, -4) + ' - commentary.zip';
         // Keep a direct download available if the browser needs a fresh tap after a long export.
         link.textContent = 'Download again';
         // A download can be cancelled. Only clear the leave warning after explicit confirmation.
@@ -284,21 +312,40 @@ function exportTakes(selection) {
                 editedCollection = false;
             }
             clearBundleMessage();
-            message.textContent = hasUnsaved() ? 'Some changes still need exporting.' : 'All recordings backed up.';
+            message.textContent = hasUnsaved() ? 'Some changes still need exporting.' : 'Review backed up.';
         };
         message.replaceChildren('Check your downloads. ', link, ' ', saved);
         link.click();
     });
 }
 
-exportAll.onclick = () => exportTakes(Array.from(takes.values()));
+exportAll.onclick = () => exportTakes(Array.from(takes.values()), true);
 
 async function readBundle(file) {
     const entries = await readZip(file);
     const files = new Map(entries.map(({name, blob}) => [name, blob]));
     const incoming = new Map();
+    let items = [];
+    let original = source;
+    if (files.has('review.json')) {
+        let data;
+        try {
+            data = JSON.parse(await files.get('review.json').text());
+        } catch {
+            throw new Error('The ZIP contains unreadable review data.');
+        }
+        items = readReview(data, video.duration);
+        const {name, bytes, width, height} = data.video;
+        if (name !== source.name || bytes !== source.size || width !== video.videoWidth || height !== video.videoHeight) {
+            const ratio = video.videoWidth / video.videoHeight;
+            if ((width === video.videoWidth && height === video.videoHeight) || Math.abs(width / height / ratio - 1) > .005) {
+                throw new Error('The video differs from this review. Choose the original MP4.');
+            }
+            original = {name, size: bytes};
+        }
+    }
     for (const {name, blob} of entries) {
-        if (!name.endsWith('.json')) {
+        if (name === 'review.json' || !name.endsWith('.json')) {
             continue;
         }
         const wavName = name.slice(0, -5) + '.wav';
@@ -314,7 +361,7 @@ async function readBundle(file) {
         if ((metadata?.wavName && metadata.wavName !== wavName) || (metadata?.jsonName && metadata.jsonName !== name)) {
             throw new Error('The ZIP filenames differ from the timeline.');
         }
-        const take = await readTake(files.get(wavName), metadata, source);
+        const take = await readTake(files.get(wavName), metadata, original, source);
         if (take.metadata.anchors.some(anchor => anchor.videoSeconds > video.duration + 0.01)) {
             throw new Error('A timestamp falls outside this video. Choose the original MP4.');
         }
@@ -324,10 +371,23 @@ async function readBundle(file) {
         }
         incoming.set(id, take);
     }
-    if (!incoming.size || incoming.size * 2 !== entries.length) {
+    if (incoming.size * 2 + Number(files.has('review.json')) !== entries.length ||
+            items.some(item => item.recordingId && !incoming.has(item.recordingId))) {
         throw new Error('Choose a commentary ZIP with matching WAV and JSON files.');
     }
-    return incoming;
+    if (original !== source) {
+        const accepted = await new Promise(resolve => {
+            confirmAction('Import a different resolution?',
+                'This review is for ' + original.name + '. Confirm this is the same cut with the same framing. ' +
+                'The duration and aspect ratio match, but edits or cropping can move notes.',
+                'Same cut', () => resolve(true));
+            byId('confirm').addEventListener('close', () => resolve(false), {once: true});
+        });
+        if (!accepted) {
+            throw new Error('Import cancelled. Your review is unchanged.');
+        }
+    }
+    return {incoming, items};
 }
 
 bundle.onchange = () => {
@@ -338,7 +398,7 @@ bundle.onchange = () => {
     bundle.value = '';
     runBundleAction('Checking commentary on this device…', async () => {
         // Validate the entire archive before changing the timeline.
-        const incoming = await readBundle(file);
+        const {incoming, items} = await readBundle(file);
         let count = 0;
         for (const [id, take] of incoming) {
             if (takes.has(id)) {
@@ -349,6 +409,12 @@ bundle.onchange = () => {
             }
             addTake(take, true);
             count++;
+        }
+        const added = review.merge(items);
+        if (items.length) {
+            message.textContent = added || count ? 'Added to review · ' + count + ' audio · ' + added + ' annotations.'
+                : 'All items in this ZIP are already here.';
+            return;
         }
         message.textContent = count ? 'Imported ' + count + (count === 1 ? ' recording.' : ' recordings.')
             : 'All recordings in this ZIP are already here.';

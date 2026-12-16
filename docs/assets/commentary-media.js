@@ -1,16 +1,27 @@
 const headerBytes = 68;
-const frameBytes = 3;
 const encoder = new TextEncoder();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function wavHeader(sampleRate, frames) {
+export function frameBytes(channels) {
+    if (channels !== 1 && channels !== 2) {
+        throw new Error('Choose a mono or stereo recording.');
+    }
+    return 3 * channels;
+}
+
+export function audioFormat({sampleRate, channels}) {
+    return sampleRate / 1000 + ' kHz · 24-bit · ' + (channels === 2 ? 'Stereo' : 'Mono');
+}
+
+function wavHeader(sampleRate, frames, channels) {
+    const stride = frameBytes(channels);
     if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 192000) {
         throw new Error('The audio sample rate must be between 8 and 192 kHz.');
     }
     if (!Number.isSafeInteger(frames) || frames < 1) {
         throw new Error('The recording needs complete 24-bit audio frames.');
     }
-    const size = frames * frameBytes;
+    const size = frames * stride;
     const riffSize = headerBytes - 8 + size + size % 2;
     if (riffSize > 0xffffffff) {
         throw new Error('The recording exceeds the WAV size limit.');
@@ -23,14 +34,14 @@ function wavHeader(sampleRate, frames) {
     header.set(encoder.encode('WAVEfmt '), 8);
     view.setUint32(16, 40, true);
     view.setUint16(20, 0xfffe, true); // WAVE_FORMAT_EXTENSIBLE
-    view.setUint16(22, 1, true);
+    view.setUint16(22, channels, true);
     view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * frameBytes, true);
-    view.setUint16(32, frameBytes, true);
+    view.setUint32(28, sampleRate * stride, true);
+    view.setUint16(32, stride, true);
     view.setUint16(34, 24, true);
     view.setUint16(36, 22, true);
     view.setUint16(38, 24, true);
-    view.setUint32(40, 4, true); // Front center
+    view.setUint32(40, channels === 1 ? 4 : 3, true); // Front center or front left and right
     header.set([1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113], 44); // PCM subtype GUID
     header.set(encoder.encode('data'), 60);
     view.setUint32(64, size, true);
@@ -89,20 +100,20 @@ function takeMetadata(video, frames, data, imported) {
     return {
         kind, createdAt, videoId, videoOid, videoName, videoBytes, videoPath, recordingId,
         wavName, wavPath: wavName, jsonName, jsonPath: jsonName,
-        sampleRate, channels: 1, bitsPerSample: 24, frames, durationSeconds: frames / sampleRate, anchors: timings
+        sampleRate, channels: data.channels, bitsPerSample: 24, frames, durationSeconds: frames / sampleRate, anchors: timings
     };
 }
 
-export function makeTake({pcm, sampleRate, anchors, kind, video, videoId, recordingId, createdAt}) {
-    const frames = pcm.size / frameBytes;
-    const header = wavHeader(sampleRate, frames);
-    const metadata = takeMetadata(video, frames, {sampleRate, anchors, kind, videoId, recordingId, createdAt}, false);
+export function makeTake({pcm, sampleRate, channels = 1, anchors, kind, video, videoId, recordingId, createdAt}) {
+    const frames = pcm.size / frameBytes(channels);
+    const header = wavHeader(sampleRate, frames, channels);
+    const metadata = takeMetadata(video, frames, {sampleRate, channels, anchors, kind, videoId, recordingId, createdAt}, false);
     // The optional RIFF pad belongs to the file but lies outside the audio data chunk.
     const wav = new Blob([header, pcm, new Uint8Array(pcm.size % 2)], {type: 'audio/wav'});
     return {wav, metadata};
 }
 
-export async function readTake(wav, metadata, video) {
+export async function readTake(wav, metadata, video, destination = video) {
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
         throw new Error('Choose a recording timeline in JSON format.');
     }
@@ -112,12 +123,12 @@ export async function readTake(wav, metadata, video) {
     if (metadata.videoBytes !== undefined && metadata.videoBytes !== video.size) {
         throw new Error('The video size differs from the recording. Choose the original video.');
     }
-    const {sampleRate, frames} = metadata;
-    const expected = wavHeader(sampleRate, frames);
-    if (metadata.channels !== 1 || metadata.bitsPerSample !== 24 || metadata.durationSeconds !== frames / sampleRate) {
-        throw new Error('The timeline must describe mono 24-bit audio with a matching duration.');
+    const {sampleRate, frames, channels} = metadata;
+    const expected = wavHeader(sampleRate, frames, channels);
+    if (metadata.bitsPerSample !== 24 || metadata.durationSeconds !== frames / sampleRate) {
+        throw new Error('The timeline must describe 24-bit audio with a matching duration.');
     }
-    const size = frames * frameBytes;
+    const size = frames * frameBytes(channels);
     const actual = new Uint8Array(await wav.slice(0, headerBytes).arrayBuffer());
     if (wav.size !== headerBytes + size + size % 2 || expected.some((byte, index) => byte !== actual[index])) {
         throw new Error('The WAV header or file size differs from the recording timeline.');
@@ -125,5 +136,5 @@ export async function readTake(wav, metadata, video) {
     if (size % 2 && new Uint8Array(await wav.slice(-1).arrayBuffer())[0] !== 0) {
         throw new Error('The WAV padding byte is invalid.');
     }
-    return {wav: wav.slice(0, wav.size, 'audio/wav'), metadata: takeMetadata(video, frames, metadata, true)};
+    return {wav: wav.slice(0, wav.size, 'audio/wav'), metadata: takeMetadata(destination, frames, metadata, true)};
 }

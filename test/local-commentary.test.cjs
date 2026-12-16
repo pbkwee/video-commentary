@@ -6,15 +6,17 @@ const os = require('node:os');
 const path = require('node:path');
 const {chromium} = require('playwright');
 
-function makeVideo(directory, name, color, gop = 250) {
+function makeVideo(directory, name, color, gop = 250, size = '320x180') {
     const filename = path.join(directory, name);
-    execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=' + color + ':size=320x180:rate=5:duration=30',
+    execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=' + color + ':size=' + size + ':rate=5:duration=30',
         '-codec:v', 'libx264', '-g', String(gop), '-movflags', '+faststart', filename]);
     return filename;
 }
 
-async function openOffline(browser, origin, filename, failures) {
-    const page = await browser.newPage({viewport: {width: 390, height: 844}, hasTouch: true});
+const phone = {viewport: {width: 390, height: 844}, hasTouch: true};
+
+async function openOffline(browser, origin, filename, failures, context) {
+    const page = context ? await context.newPage() : await browser.newPage(phone);
     page.setDefaultTimeout(6000);
     page.on('pageerror', error => failures.push(error.message));
     page.on('console', message => {
@@ -67,7 +69,6 @@ async function record(page, button, seconds, count) {
     await page.locator('#rrid-' + button).tap();
     await page.waitForFunction(() => document.getElementById('rrid-level').value > 0);
     if (button === 'record') {
-        await page.locator('#rrid-play').tap();
         await page.waitForFunction(start => document.querySelector('video').currentTime > start + .3, seconds);
         await page.locator('#rrid-play').tap();
     } else {
@@ -93,6 +94,254 @@ async function checkTakes(page) {
         await page.setViewportSize({width, height: 844});
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Overflow at ' + width);
     }
+}
+
+async function channelWorkflow(browser, origin, directory, failures, video) {
+    const page = await openOffline(browser, origin, video, failures);
+    const control = id => page.locator('#rrid-' + id);
+    const selector = control('channels');
+    assert.equal(await selector.inputValue(), 'auto');
+
+    // Feed known, distinct signed levels through the browser's real audio graph.
+    await page.evaluate(() => {
+        const context = new AudioContext();
+        const merger = context.createChannelMerger(2);
+        window.sources = [.5, -.125].map((value, index) => {
+            const source = context.createConstantSource();
+            source.offset.value = value;
+            source.connect(merger, 0, index);
+            source.start();
+            return source;
+        });
+        window.inputChannels = 2;
+        navigator.mediaDevices.getUserMedia = async ({audio}) => {
+            window.requestedChannels = audio.channelCount;
+            await context.resume();
+            const destination = context.createMediaStreamDestination();
+            merger.connect(destination);
+            const stream = destination.stream;
+            if (window.inputChannels === 1) {
+                // Chromium's synthetic destination always advertises two channels.
+                destination.channelCount = 1;
+                stream.getAudioTracks()[0].getSettings = () => ({channelCount: 1});
+            }
+            return stream;
+        };
+    });
+
+    const begin = async () => {
+        await control('comment').click();
+        await page.waitForFunction(() => document.querySelector('#rrid-level').value > 0);
+        assert.ok(await selector.isDisabled());
+    };
+    const save = async count => {
+        await control('stop').click();
+        await page.waitForFunction(n => document.querySelectorAll('.rr-take').length === n, count);
+        assert.ok(await selector.isEnabled());
+    };
+    await begin();
+    assert.deepEqual(await page.evaluate(() => window.requestedChannels), {ideal: 2});
+    const format = await control('format').innerText();
+    assert.match(format, /^[0-9.]+ kHz · 24-bit · Stereo$/);
+    assert.ok(await control('level-right').isVisible());
+    await control('peak').filter({hasText: '-6.0 dBFS'}).waitFor();
+    assert.equal(await control('peak-right').innerText(), '-18.1 dBFS');
+    // Cross a full two-second PCM chunk before flushing the partial block on pause.
+    await control('elapsed').filter({hasText: '0:02'}).waitFor();
+    await control('pause').click();
+    for (const id of ['level', 'level-right']) {
+        assert.equal(await control(id).evaluate(m => m.value), 0);
+    }
+    await control('pause').click();
+    await page.waitForFunction(() => document.querySelector('#rrid-level-right').value > 0);
+    await save(1);
+    assert.equal(await page.locator('.rr-format').innerText(), format);
+
+    await selector.selectOption('mono');
+    await begin();
+    assert.ok(await control('level-right').isHidden());
+    assert.match(await control('format').innerText(), /Mono$/);
+    await control('peak').filter({hasText: '-14.5 dBFS'}).waitFor();
+    await save(2);
+    assert.equal(await page.evaluate(() => localStorage.getItem('video-commentary.channels')), 'mono');
+
+    await selector.selectOption('stereo');
+    await begin();
+    assert.deepEqual(await page.evaluate(() => window.requestedChannels), {exact: 2});
+    await page.evaluate(() => window.sources[1].offset.value = -1);
+    await control('peak-right').filter({hasText: 'Clipping'}).waitFor();
+    assert.equal(await control('peak').innerText(), '-6.0 dBFS');
+    await save(3);
+
+    // Even a browser that ignores an exact stereo constraint must not produce fake stereo.
+    await page.evaluate(() => {
+        window.sources[1].offset.value = -.125;
+        window.inputChannels = 1;
+    });
+    await control('comment').click();
+    await control('status').filter({hasText: 'Stereo unavailable'}).waitFor();
+    assert.equal(await page.locator('.rr-take').count(), 3);
+    await selector.selectOption('auto');
+    await begin();
+    assert.match(await control('format').innerText(), /Mono$/);
+    await save(4);
+    const download = page.waitForEvent('download');
+    await control('export-all').click();
+    const archive = path.join(directory, 'channels.zip');
+    await (await download).saveAs(archive);
+    const files = execFileSync('unzip', ['-Z1', archive], {encoding: 'utf8'}).trim().split('\n');
+    const takes = files.filter(name => name.endsWith('.json'))
+        .map(name => JSON.parse(execFileSync('unzip', ['-p', archive, name], {encoding: 'utf8'})))
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    assert.deepEqual(takes.map(t => t.channels), [2, 1, 2, 1]);
+    assert.ok(takes[0].anchors.some(a => a.audioFrame >= 2 * takes[0].sampleRate && a.audioSeconds === a.audioFrame / takes[0].sampleRate));
+    assert.equal(format, takes[0].sampleRate / 1000 + ' kHz · 24-bit · Stereo');
+    const samples = execFileSync('unzip', ['-p', archive, takes[0].wavName], {maxBuffer: 8 * 1024 ** 2}).subarray(68);
+    assert.equal(samples.length, takes[0].frames * 6);
+    const pair = samples.indexOf(Buffer.from('0000400000f0', 'hex')); // +0.5 left and -0.125 right
+    assert.ok(pair >= 0 && pair % 6 === 0);
+    await page.close();
+
+    const restored = await openOffline(browser, origin, video, failures);
+    await restored.locator('#rrid-iflocal_bundle').setInputFiles(archive);
+    await restored.locator('.rr-format').nth(3).waitFor();
+    assert.equal(await restored.locator('.rr-format').filter({hasText: 'Stereo'}).count(), 2);
+    assert.equal(await restored.locator('.rr-format').filter({hasText: 'Mono'}).count(), 2);
+    const again = restored.waitForEvent('download');
+    await restored.locator('#rrid-export-all').click();
+    const roundTrip = path.join(directory, 'restored-channels.zip');
+    await (await again).saveAs(roundTrip);
+    for (const filename of files) {
+        const extract = zip => execFileSync('unzip', ['-p', zip, filename], {maxBuffer: 8 * 1024 ** 2});
+        assert.deepEqual(extract(roundTrip), extract(archive));
+    }
+    await restored.close();
+}
+
+async function reviewWorkflow(browser, origin, directory, failures, video) {
+    const context = await browser.newContext(phone);
+    const page = await openOffline(browser, origin, video, failures, context);
+    const control = id => page.locator('#rrid-' + id);
+    const key = key => page.keyboard.press(key);
+    const seek = async seconds => {
+        await control('ifvideo_position').fill(String(seconds));
+        await page.waitForFunction(() => !document.querySelector('video').seeking);
+    };
+    const exportReview = async name => {
+        const pathName = path.join(directory, name + '.zip');
+        const download = page.waitForEvent('download');
+        await control('export-all').click();
+        await (await download).saveAs(pathName);
+        return [pathName, JSON.parse(execFileSync('unzip', ['-p', pathName, 'review.json'], {encoding: 'utf8'}))];
+    };
+
+    await seek(8);
+    await control('jog').focus();
+    await key('ArrowLeft');
+    assert.ok(Math.abs(await control('video').evaluate(v => v.currentTime) - 7.8) < .01);
+    await key('ArrowRight');
+    await key('p');
+    await page.waitForFunction(() => !document.querySelector('video').paused);
+    await page.waitForFunction(() => document.querySelector('video').paused);
+    assert.ok(Math.abs(await control('video').evaluate(v => v.currentTime) - 8) < .01);
+    await seek(12);
+    await key('o');
+    await seek(6);
+    await key('i');
+    for (const [id, hint] of [['cut', 'X'], ['keep', 'F'], ['shorten', 'S']]) {
+        assert.equal(await control(id).locator('kbd').innerText(), hint);
+        assert.ok(await control(id).locator('kbd').isVisible());
+    }
+    await key('x');
+    await control('undo').tap();
+    await key('f');
+    await control('undo').tap();
+    await key('s');
+    assert.match(await control('notes').innerText(), /Shorten/);
+    await key('n');
+    await control('text').fill('Crop out the sign <b>here</b>');
+    await control('pick-area').tap();
+    const rect = await control('picture').boundingBox();
+    await page.touchscreen.tap(rect.x + rect.width * .8, rect.y + rect.height * .75);
+    await page.touchscreen.tap(rect.x + rect.width * .2, rect.y + rect.height * .25);
+    await control('write').waitFor();
+    assert.equal(await control('text').inputValue(), 'Crop out the sign <b>here</b>');
+    await control('kind').selectOption('CROP_OUT');
+    await control('text').press('Enter');
+    assert.equal(await control('notes').locator('b').count(), 0);
+    await control('shortcuts').tap();
+    await control('key-list').getByText('Cut', {exact: false}).first().tap();
+    await key('f');
+    assert.match(await control('key-message').innerText(), /Already/);
+    await key('z');
+    await control('done').tap();
+    assert.equal(await control('cut').locator('kbd').textContent(), 'Z');
+    await seek(16);
+    await key('i');
+    await seek(18);
+    await key('o');
+    await key('z');
+    const [bundle, data] = await exportReview('notes');
+    assert.deepEqual(data.items.map(x => x.kind), ['SHORTEN', 'CROP_OUT', 'CUT']);
+    assert.equal(data.items[0].startSeconds, 6);
+    assert.equal(data.items[0].endSeconds, 12);
+    const area = data.items[1].areaPercent;
+    assert.ok(Math.abs(area.x1 - 20) < 1 && Math.abs(area.x2 - 80) < 1);
+    assert.ok(Math.abs(area.y1 - 25) < 1 && Math.abs(area.y2 - 75) < 1);
+    assert.deepEqual(Object.keys(data).sort(), ['items', 'version', 'video']);
+    assert.equal(execFileSync('unzip', ['-Z1', bundle], {encoding: 'utf8'}).trim(), 'review.json');
+    await page.getByText('I saved the ZIP').click();
+    await control('change').tap();
+    await control('accept').tap();
+    const proxy = makeVideo(directory, 'proxy.mp4', 'blue', 250, '640x360');
+    await control('iflocal_video').setInputFiles(proxy);
+    await page.waitForFunction(() => document.querySelector('video').videoWidth === 640);
+    await control('iflocal_bundle').setInputFiles(bundle);
+    await control('cancel').click();
+    await page.getByText(/Import cancelled/).waitFor();
+    assert.equal(await control('notes').locator('li').count(), 0);
+    await control('iflocal_bundle').setInputFiles(bundle);
+    await control('accept').click();
+    await control('notes').getByText(/Crop out ·/).click();
+    assert.equal(await control('video').evaluate(v => v.currentTime), 6);
+    assert.ok(await control('box').isVisible());
+    for (const width of [320, 390, 768, 1280]) {
+        await page.setViewportSize({width, height: 844});
+        await page.waitForFunction(() => Math.abs(document.querySelector('#rrid-picture').clientWidth -
+            document.querySelector('video').clientWidth) <= 1);
+        const box = await control('box').boundingBox();
+        const bounds = await control('picture').boundingBox();
+        assert.ok(Math.abs(box.width / bounds.width - .6) < .015);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Review overflow at ' + width);
+    }
+    await control('clear').click();
+    await key('a');
+    const bounds = await control('picture').boundingBox();
+    await page.mouse.move(bounds.x + 10, bounds.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + 110, bounds.y + 80);
+    await page.mouse.up();
+    await record(page, 'comment', 6, 1);
+    const [mixed, mixedData] = await exportReview('mixed');
+    assert.equal(mixedData.items[3].kind, 'VOICE');
+    assert.ok(mixedData.items[3].areaPercent.x1 < 5);
+    await page.getByText('I saved the ZIP').click();
+    await page.context().setOffline(false);
+    const otherTab = await page.context().newPage();
+    await otherTab.goto(origin + '/video-commentary/');
+    assert.equal(await otherTab.locator('#rrid-cut kbd').textContent(), 'Z');
+    await otherTab.close();
+    await context.close();
+
+    const restored = await openOffline(browser, origin, proxy, failures);
+    await restored.locator('#rrid-iflocal_bundle').setInputFiles(mixed);
+    await restored.locator('.rr-marker').click();
+    assert.ok(await restored.locator('#rrid-box').isVisible());
+    await restored.locator('#rrid-clear').click();
+    await restored.locator('.rr-take .rr-at').click();
+    assert.ok(await restored.locator('#rrid-box').isVisible());
+    assert.equal(await restored.locator('#rrid-notes li').count(), 3);
+    await restored.close();
 }
 
 async function exercise(browser, origin, directory, failures) {
@@ -162,7 +411,10 @@ async function exercise(browser, origin, directory, failures) {
         assert.equal(new Date(take.createdAt).toISOString(), take.createdAt);
         assert.equal(take.videoName, 'Scene 1.mp4');
         assert.ok(names.includes(take.wavName));
-        assert.equal(take.channels, 1);
+        assert.ok([1, 2].includes(take.channels));
+        const audio = execFileSync('unzip', ['-p', bundle, take.wavName]);
+        assert.equal(audio.readUInt16LE(22), take.channels);
+        assert.equal(audio.readUInt32LE(64), take.frames * 3 * take.channels);
         assert.equal(take.bitsPerSample, 24);
         assert.equal(take.anchors[0].audioFrame, 0);
         if (take.kind === 'COMMENT') {
@@ -235,6 +487,8 @@ async function exercise(browser, origin, directory, failures) {
     await wrongVideo.getByRole('button', {name: 'Recording at 0:07'}).tap();
     assert.equal(await wrongVideo.locator('video').evaluate(v => v.currentTime), 7);
     await wrongVideo.close();
+    await channelWorkflow(browser, origin, directory, failures, video);
+    await reviewWorkflow(browser, origin, directory, failures, video);
     assert.deepEqual(failures, []);
 }
 
@@ -274,7 +528,7 @@ async function exercise(browser, origin, directory, failures) {
         browser = await chromium.launch({executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
             args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']});
         await exercise(browser, 'http://127.0.0.1:' + server.address().port, directory, failures);
-        console.log('Offline recording, preview, timeline, ZIP export and import, duplicate and invalid bundles passed.');
+        console.log('Offline mono and stereo recording, levels, review, playback and ZIP checks passed.');
     } finally {
         await browser?.close();
         server?.close();

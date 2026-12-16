@@ -38,6 +38,31 @@ test('local take matches server PCM and preserves pause and backward seek at the
     assert.deepEqual(Buffer.from(await imported.wav.arrayBuffer()), javaBytes);
 });
 
+test('stereo WAV preserves frame times, interleaved samples and the left/right channel mask', async () => {
+    const samples = Buffer.from('000080ffff7f000040000020000000000000', 'hex');
+    const stereo = makeTake({...inputs, channels: 2, pcm: new Blob([samples])});
+    const bytes = Buffer.from(await stereo.wav.arrayBuffer());
+    assert.equal(bytes.readUInt32LE(4), bytes.length - 8);
+    assert.equal(bytes.readUInt16LE(22), 2);
+    assert.equal(bytes.readUInt32LE(28), inputs.sampleRate * 6);
+    assert.equal(bytes.readUInt16LE(32), 6);
+    assert.equal(bytes.readUInt16LE(34), 24);
+    assert.equal(bytes.readUInt32LE(40), 3);
+    assert.equal(bytes.readUInt32LE(64), samples.length);
+    assert.deepEqual(bytes.subarray(68), samples);
+    assert.deepEqual(stereo.metadata, {...metadata, channels: 2});
+    const restored = await readTake(stereo.wav, stereo.metadata, video);
+    assert.deepEqual(restored.metadata, stereo.metadata);
+    assert.deepEqual(Buffer.from(await restored.wav.arrayBuffer()), bytes);
+    await assert.rejects(readTake(stereo.wav, metadata, video), /WAV/);
+    await assert.rejects(readTake(wav, stereo.metadata, video), /WAV/);
+    assert.throws(() => makeTake({...inputs, channels: 2}), /frames/);
+    for (const channels of [0, 3, 1.5, '2', null]) {
+        await assert.rejects(readTake(stereo.wav, {...stereo.metadata, channels}, video), /mono or stereo/);
+        assert.throws(() => makeTake({...inputs, channels}), /mono or stereo/);
+    }
+});
+
 test('legacy and current server timelines preserve identity, ignore all supplied paths and omit unknown fields', async () => {
     const legacy = await readTake(new Blob([javaBytes]), javaTimeline, video);
     assert.equal(legacy.metadata.kind, null);
