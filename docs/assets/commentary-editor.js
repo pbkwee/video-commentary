@@ -401,6 +401,8 @@ export function startEditor(storage) {
         meters[1].row.hidden = count !== 2;
     }
 
+    byId('channel-help').onclick = () => byId('audio-info').showModal();
+    byId('audio-done').onclick = () => byId('audio-info').close();
     channels.onchange = clearMonitor;
 
     function showLevels(amplitudes) {

@@ -102,6 +102,12 @@ async function channelWorkflow(browser, origin, directory, failures, video) {
     const selector = control('channels');
     assert.equal(await selector.inputValue(), 'auto');
 
+    await control('channel-help').tap();
+    assert.match(await control('audio-info').innerText(), /Auto[\s\S]*Mono[\s\S]*Stereo[\s\S]*Clipping/);
+    await control('audio-done').tap();
+    assert.ok(await control('audio-info').isHidden());
+    assert.equal(await selector.inputValue(), 'auto');
+
     // Feed known, distinct signed levels through the browser's real audio graph.
     await page.evaluate(() => {
         const context = new AudioContext();
@@ -289,6 +295,19 @@ async function reviewWorkflow(browser, origin, directory, failures, video) {
     assert.equal(await selectedKind(), 'Note');
     await control('dismiss').tap();
     await control('shortcuts').tap();
+    for (const [width, height] of [[1280, 800], [320, 568], [390, 844]]) {
+        await page.setViewportSize({width, height});
+        const separated = await control('key-list').evaluate(list => [...list.children].every(button => {
+            const range = document.createRange();
+            range.selectNodeContents(button.firstChild);
+            const label = range.getBoundingClientRect();
+            const key = button.querySelector('kbd').getBoundingClientRect();
+            const row = button.getBoundingClientRect();
+            return (key.left > label.right || key.top > label.bottom) && key.bottom <= row.bottom && key.right <= row.right;
+        }));
+        assert.ok(separated, 'Shortcut labels and keys overlap at ' + width);
+        assert.ok((await control('done').boundingBox()).y < height);
+    }
     await control('key-list').getByText('Cut', {exact: false}).first().tap();
     await key('f');
     assert.match(await control('key-message').innerText(), /Already/);
