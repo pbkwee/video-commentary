@@ -16,12 +16,12 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const decisions = ['CUT', 'KEEP', 'SHORTEN'];
 const kinds = [...decisions, 'NOTE', 'FIX', 'QUESTION', 'CROP_OUT', 'VOICE'];
 
-export function readReview(data, duration) {
+export function readReview(data, duration = data?.video?.durationSeconds) {
     const video = data?.video;
     if (data?.version !== 1 || typeof video?.name !== 'string' || !video.name ||
             !Number.isSafeInteger(video.bytes) || video.bytes < 1 ||
             ![video.width, video.height].every(n => Number.isSafeInteger(n) && n > 0) ||
-            !Number.isFinite(video.durationSeconds) || Math.abs(duration - video.durationSeconds) > .25 ||
+            !Number.isFinite(video.durationSeconds) || video.durationSeconds <= 0 || Math.abs(duration - video.durationSeconds) > .25 ||
             !Array.isArray(data.items) || !data.items.length || data.items.length > 5000) {
         throw new Error('Invalid review or video duration. Choose the original MP4.');
     }

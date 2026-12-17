@@ -24,7 +24,7 @@ Double-clicking `index.html` opens a `file://` URL. Browsers commonly block [Jav
 2. For a passage, mark **In** (I), move to the other end and mark **Out** (O). Choose **Cut** (X), **Keep** (F) or **Shorten** (S). You can also mark Out first and work backwards. **Undo last review change** lets you reconsider.
 3. For a written note, press **N** at a moment or with a range selected. Tap **Note**, **Fix**, **Question** or **Crop out**. To point at something, choose **Mark area on video** and drag a box or tap two opposite corners. **Crop out** starts the box for you if needed. Mark the object to remove and write “Remove the boom mic, keep the actor’s hand.” Press Enter to save or Shift+Enter for a new line.
 4. For a voice note, press **C** to pin a comment, then **C** again to finish. Use **Area** (A) first to include a box. For narration, **R** starts recording and playback. You can seek or pause the video while you talk. **M** pauses the microphone. Press **R** again to finish. Use headphones and check the input level with a short test recording.
-5. Select a marker or timestamp to see the frame and any marked area. **Listen** plays a recording. Choose **Export all ZIP** to save the review, even if you only wrote notes. Check the download before clicking **I saved the ZIP**. Each audio row also has a **ZIP** button for just that take and its associated marks.
+5. Select a marker or timestamp to see the frame and any marked area. **Listen** plays a recording. Choose **Export all ZIP** to save the review, even if you only wrote notes. If you see numbered ZIPs, download every part and import each one separately. Check the downloads before confirming you saved them. Each audio row also has a **ZIP** button for just that take and its associated marks.
 
 While paused, **←** and **→** jog by 0.2 seconds. While playing, they skip like **−2s** and **+2s**. Rapid repeats jump 10, 30 and 60 seconds from the starting point, then cover larger parts of the video. Use **Shortcuts** to change the keys. These preferences apply to every video in this browser and stay out of your ZIP.
 
@@ -43,6 +43,12 @@ Choose a microphone and **Recording channels** before starting a take. The brows
 Make a short test recording. The recorder shows the WAV format, for example **48 kHz · 24-bit · Stereo**. Each channel has its own level meter and clipping warning. If you see **Clipping**, turn down the input gain and record again. The microphone and browser determine the quality of the original signal.
 
 For two microphones on one interface, try speaking into each in turn. Check that the corresponding meter moves. A stereo recording uses twice the space of mono at the same sample rate. You can mix both formats in a single review ZIP.
+
+**Check your mic.** After four seconds of very low input, the recorder warns you to check mute, input mode and microphone selection. Listen to takes marked **Silent** or **Little or no signal**. Background noise can mask a microphone problem.
+
+**Replacing an incomplete MP4?** Open the complete copy and import your original ZIP. Compare the filename, bytes and reported duration. Older ZIPs may lack the video duration. Choose **Load anyway** only if the scenes still line up. Check a few markers and export a fresh ZIP for this copy. The editor preserves the original timestamps and blocks imports with timestamps beyond the video.
+
+**Deleting several takes?** Select the bin and press Enter to confirm or Escape to cancel. After deletion, focus moves to the next bin when available.
 
 ## Hand off the cut
 

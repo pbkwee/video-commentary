@@ -26,7 +26,7 @@ A ZIP with annotations contains a root-level `review.json`. A written review can
 - Each item has a UUID, a UTC creation time and up to 4,000 characters of text. Import merges items by ID. A review holds up to 5,000 items.
 - `CUT`, `KEEP` and `SHORTEN` suggest edits over a range. `NOTE`, `FIX`, `QUESTION`, `CROP_OUT` and `VOICE` can also describe a single point, with `endSeconds` set to null. A voice item links to an audio take by `recordingId`.
 - `frameSeconds` locates the reference picture. The optional `areaPercent` box runs from top left to bottom right, in percentages of the displayed picture excluding player padding. Multiply x values by frame width / 100 and y values by frame height / 100. A crop suggestion marks the object to remove. The box describes one frame and does not track motion.
-- For another resolution, the importer checks duration within 0.25 seconds and aspect ratio within 0.5%, then asks the reviewer to confirm the same cut and framing. It keeps the original timestamps. A different edit, crop or rotation may misplace marks.
+- For another copy, the importer compares the video details and checks that each new note, range and reference frame fits. Marked areas require an aspect ratio within 0.5%. Confirm that the scenes and framing still match. It keeps the original timestamps. A different edit, crop or rotation may misplace marks.
 
 ## Recordings
 
@@ -39,9 +39,11 @@ Auto requests two channels where available. Stereo requires two. Mono uses the W
 - `kind` distinguishes a pinned `COMMENT` from `NARRATION`. `recordingId` identifies the take across imports.
 - `createdAt` records the device clock at the start of capture, in UTC, for example `2026-03-11T04:15:12.034Z`. Older takes with no date display “Date unknown”. Check device clocks before comparing reviews across machines.
 - Each entry in `anchors` pairs a WAV frame offset (`audioFrame`, also expressed as `audioSeconds`) with `videoSeconds`, `playing` and `playbackRate`. Between anchors, add elapsed audio seconds multiplied by the playback rate if playing. When paused, keep video time fixed. A seek can move backwards. Preserve anchor order even if two events share a frame.
-- `videoName` and, when present, `videoBytes` are checked against the selected MP4. Different cuts can share a name and size. Keep the original cut. The player does not fingerprint it.
+- Import compares `videoName`, optional `videoBytes` and optional `videoDurationSeconds` with the selected MP4. The browser reports the video duration, which may include missing footage in a truncated file. The existing `durationSeconds` field measures the WAV. Duration comparisons and video timestamps allow 10 ms for rounding.
+- A mismatch prompts for confirmation after archive validation. Every new anchor must fit. The editor cannot verify scene alignment. Re-export uses the selected file details and preserves recording IDs and timestamps.
+- Four seconds without a peak reaching −50 dBFS triggers a live warning. Saved and imported WAVs are flagged if all samples are zero or fewer than 20 ms of frames reach that threshold on either channel. The check runs locally and leaves the audio unchanged.
 
-The archive accepts up to 100 WAV/JSON pairs plus one optional review, 2 GiB uncompressed in total and 8 MiB per JSON file. Export individual takes if a combined review is too large. Available memory and temporary disk space can limit long sessions earlier.
+There is no recording count limit. Export all starts a new numbered ZIP when adding a complete WAV/JSON pair would exceed 2 GiB, including ZIP headers. Written notes and decisions travel in the first part. Each voice annotation travels with its WAV. Import each part separately. ZIP64 end records store large file counts. The uncompressed data limit remains 2 GiB per ZIP and 8 MiB per JSON file. Available memory and temporary disk space can limit long sessions earlier.
 
 ## Browser support
 

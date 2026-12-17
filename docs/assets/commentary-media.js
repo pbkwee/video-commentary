@@ -13,6 +13,53 @@ export function audioFormat({sampleRate, channels}) {
     return sampleRate / 1000 + ' kHz · 24-bit · ' + (channels === 2 ? 'Stereo' : 'Mono');
 }
 
+export const quietLevel = 10 ** (-50 / 20);
+
+// Count frames with a signal on either channel above −50 dBFS so a single click cannot hide an otherwise silent take.
+export function signalCheck(sampleRate, channels = 1) {
+    const stride = frameBytes(channels);
+    let audible = 0;
+    let nonzero = false;
+    return {
+        check(buffer) {
+            if (!this.warning()) {
+                return;
+            }
+            const bytes = new Uint8Array(buffer);
+            for (let frame = 0; frame < bytes.length; frame += stride) {
+                for (let i = frame; i < frame + stride; i += 3) {
+                    const sample = (bytes[i] | bytes[i + 1] << 8 | bytes[i + 2] << 16) << 8 >> 8;
+                    nonzero ||= sample !== 0;
+                    if (Math.abs(sample) >= quietLevel * 8388608) {
+                        audible++;
+                        break;
+                    }
+                }
+                if (audible >= sampleRate * 0.02) {
+                    break;
+                }
+            }
+        },
+        warning() {
+            if (!nonzero) {
+                return 'Silent';
+            }
+            return audible < sampleRate * 0.02 ? 'Little or no signal' : '';
+        }
+    };
+}
+
+export async function checkRecording({wav, metadata}) {
+    const stride = frameBytes(metadata.channels);
+    const signal = signalCheck(metadata.sampleRate, metadata.channels);
+    const end = headerBytes + metadata.frames * stride;
+    const chunk = metadata.sampleRate * stride;
+    for (let offset = headerBytes; offset < end && signal.warning(); offset += chunk) {
+        signal.check(await wav.slice(offset, Math.min(offset + chunk, end)).arrayBuffer());
+    }
+    return signal.warning();
+}
+
 function wavHeader(sampleRate, frames, channels) {
     const stride = frameBytes(channels);
     if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 192000) {
@@ -98,7 +145,7 @@ function takeMetadata(video, frames, data, imported) {
     const wavName = base + '.wav';
     const jsonName = base + '.json';
     return {
-        kind, createdAt, videoId, videoOid, videoName, videoBytes, videoPath, recordingId,
+        kind, createdAt, videoId, videoOid, videoName, videoBytes, videoDurationSeconds: video.duration, videoPath, recordingId,
         wavName, wavPath: wavName, jsonName, jsonPath: jsonName,
         sampleRate, channels: data.channels, bitsPerSample: 24, frames, durationSeconds: frames / sampleRate, anchors: timings
     };
@@ -113,15 +160,36 @@ export function makeTake({pcm, sampleRate, channels = 1, anchors, kind, video, v
     return {wav, metadata};
 }
 
-export async function readTake(wav, metadata, video, destination = video) {
+export function videoDifferences(original, video) {
+    const differences = [];
+    if (original.name !== video.name) {
+        differences.push('filename');
+    }
+    if (original.size !== undefined && original.size !== video.size) {
+        differences.push('size');
+    }
+    if (original.duration !== undefined && Math.abs(original.duration - video.duration) > 0.01) {
+        differences.push('duration');
+    }
+    if (original.width !== undefined && (original.width !== video.width || original.height !== video.height)) {
+        differences.push('resolution');
+    }
+    return differences;
+}
+
+export async function readTake(wav, metadata, video, {reviewMismatch = false} = {}) {
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
         throw new Error('Choose a recording timeline in JSON format.');
     }
-    if (metadata.videoName !== video.name) {
-        throw new Error('The video filename differs from the recording. Choose the original video.');
+    const {videoName: name, videoBytes, videoDurationSeconds: duration} = metadata;
+    if (typeof name !== 'string' || !name.trim() || name.length > 1024 ||
+            (videoBytes !== undefined && (!Number.isSafeInteger(videoBytes) || videoBytes < 0)) ||
+            (duration !== undefined && (!Number.isFinite(duration) || duration <= 0))) {
+        throw new Error('Invalid video details in the timeline.');
     }
-    if (metadata.videoBytes !== undefined && metadata.videoBytes !== video.size) {
-        throw new Error('The video size differs from the recording. Choose the original video.');
+    const differences = videoDifferences({name, size: videoBytes, duration}, video);
+    if (differences.length && !reviewMismatch) {
+        throw new Error('Video mismatch in ' + differences.join(', ') + '.');
     }
     const {sampleRate, frames, channels} = metadata;
     const expected = wavHeader(sampleRate, frames, channels);
@@ -136,5 +204,7 @@ export async function readTake(wav, metadata, video, destination = video) {
     if (size % 2 && new Uint8Array(await wav.slice(-1).arrayBuffer())[0] !== 0) {
         throw new Error('The WAV padding byte is invalid.');
     }
-    return {wav: wav.slice(0, wav.size, 'audio/wav'), metadata: takeMetadata(destination, frames, metadata, true)};
+    const checked = takeMetadata(video, frames, metadata, true);
+    const mismatch = differences.length ? {name, size: videoBytes, duration, differences} : null;
+    return {wav: wav.slice(0, wav.size, 'audio/wav'), metadata: checked, mismatch};
 }

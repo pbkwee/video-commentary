@@ -94,6 +94,18 @@ button:enabled:active { transform: translateY(1px); }
     border-radius: var(--rr-border-radius-xl);
 }
 dialog { width: min(25rem, 92%); padding: var(--rr-space-xl); box-shadow: var(--rr-shadow-lg); }
+#rrid-compare { width: min(38rem, 96%); padding: var(--rr-space-l); }
+#rrid-comparison table { width: 100%; table-layout: fixed; margin: var(--rr-space-md) 0; font-size: var(--rr-text-size-sm); }
+#rrid-comparison th, #rrid-comparison td {
+    text-align: start;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+    padding: var(--rr-space-xs);
+    border-bottom: var(--rr-border-width) solid var(--rr-clr-border);
+}
+#rrid-comparison th:first-child { width: 24%; }
+#rrid-comparison strong { color: var(--rr-clr-primary); }
+#rrid-load-anyway { background: var(--rr-clr-primary); color: var(--ink); }
 dialog::backdrop { background: rgb(0 0 0 / .58); }
 dialog h2 { font-size: var(--rr-text-size-xl); margin: 0; }
 .choices { justify-content: flex-end; margin-top: var(--rr-space-xl); }
@@ -349,6 +361,7 @@ summary { cursor: pointer; color: var(--rr-clr-primary); font-weight: var(--rr-t
 .rr-take .rr-at { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .rr-take .rr-listen[aria-expanded=true] { color: var(--rr-clr-primary); }
 .rr-take time, .rr-take .rr-duration { color: var(--rr-clr-text-muted); }
+.rr-audio-warning { grid-column: 1/-1; font-weight: var(--rr-text-weight-semibold); color: var(--danger); }
 .rr-take audio { width: 100%; grid-column: 1/-1; }
 
 @media (max-width: 62rem) {

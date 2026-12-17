@@ -1,6 +1,6 @@
 import {shortcuts} from './shortcuts.js';
 import {reviewTools} from './review.js';
-import {audioFormat} from './commentary-media.js';
+import {audioFormat, quietLevel} from './commentary-media.js';
 import {captureSource} from './capture.js';
 
 export function clock(seconds) {
@@ -427,8 +427,21 @@ export function startEditor(storage) {
         }
     }
 
+    let quietTimer;
+    function watchMicrophone() {
+        clearTimeout(quietTimer);
+        if (take.capturing) {
+            quietTimer = setTimeout(() => {
+                status.textContent = 'Recording · Little or no mic signal. Check mute, input mode and microphone.';
+                take.quiet = true;
+            }, 4000);
+        }
+    }
+
     function setCapture(enabled) {
         take.capturing = enabled;
+        take.quiet = false;
+        watchMicrophone();
         if (enabled) {
             mapVideo();
         } else {
@@ -494,6 +507,13 @@ export function startEditor(storage) {
                 status.textContent = 'Recording paused while audio is saved. Resume when ready.';
             }
         } else if (take.capturing) {
+            if (data.peaks.some(peak => peak >= quietLevel)) {
+                if (take.quiet) {
+                    take.quiet = false;
+                    status.textContent = 'Recording';
+                }
+                watchMicrophone();
+            }
             showLevels(data.peaks);
             byId('elapsed').textContent = clock(data.frames / take.context.sampleRate);
         }
@@ -611,6 +631,7 @@ export function startEditor(storage) {
 
     stop.onclick = async () => {
         pause.disabled = stop.disabled = true;
+        clearTimeout(quietTimer);
         status.textContent = 'Saving recording…';
         take.stopping = true;
         if (!take.flushComplete) {
@@ -659,6 +680,9 @@ export function startEditor(storage) {
             const {resumeVideo, pinned, interruption} = take;
             resetRecorder();
             status.textContent = interruption || (pinned != null ? 'Comment saved at ' + clock(pinned) : 'Narration saved.');
+            if (result.warning) {
+                status.textContent += ' · ' + result.warning + '. Check your microphone and listen before continuing.';
+            }
             if (resumeVideo && video.paused) {
                 togglePlayback();
             }
